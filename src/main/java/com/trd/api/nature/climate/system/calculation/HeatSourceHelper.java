@@ -1,5 +1,6 @@
 package com.trd.api.nature.climate.system.calculation;
 
+import com.trd.api.nature.climate.system.ActiveWorkingTracker;
 import com.trd.api.nature.climate.system.HeatSourceDef;
 import com.trd.api.nature.climate.system.HeatSourceRegistry;
 import com.trd.api.nature.climate.system.IHeatSource;
@@ -106,25 +107,26 @@ public final class HeatSourceHelper {
      * @param cells     блоки, из которых состоит источник
      */
     public record HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp,
-                             List<BlockPos> cells, float efficiency) {
+                             List<BlockPos> cells, float efficiency, float conductivityRamp) {
 
         public HeatSource {
             cells = (cells == null || cells.isEmpty()) ? List.of(pos) : List.copyOf(cells);
+            conductivityRamp = Mth.clamp(conductivityRamp, 0.0f, 1.0f);
         }
 
         /** Обычный одиночный блок-источник полной эффективности. */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp) {
-            this(pos, def, power, sourceTemp, List.of(pos), 1.0f);
+            this(pos, def, power, sourceTemp, List.of(pos), 1.0f, 1.0f);
         }
 
         /** Одиночный источник с живым запасом (пассивный блок в комнате). */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp, float efficiency) {
-            this(pos, def, power, sourceTemp, List.of(pos), efficiency);
+            this(pos, def, power, sourceTemp, List.of(pos), efficiency, 1.0f);
         }
 
         /** Источник из нескольких клеток полной эффективности. */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp, List<BlockPos> cells) {
-            this(pos, def, power, sourceTemp, cells, 1.0f);
+            this(pos, def, power, sourceTemp, cells, 1.0f, 1.0f);
         }
 
         /**
@@ -136,7 +138,7 @@ public final class HeatSourceHelper {
          * отражает мощность (холодный нагреватель и так отдаёт мало тепла).
          */
         public float effectiveHeat() {
-            return def.radiantOutput(sourceTemp, efficiency);
+            return def.radiantOutput(sourceTemp, efficiency * conductivityRamp);
         }
 
         /**
@@ -150,7 +152,7 @@ public final class HeatSourceHelper {
          * заявленным радиусом 4 блока работает на все 4 блока, а не на полтора.
          */
         public float radius() {
-            float base = def.radiusAt(power) * def.spreadByConductivity();
+            float base = def.radiusAt(power) * def.spreadByConductivity() * conductivityRamp;
             if (def.isCooling()) {
                 return base;
             }
@@ -303,7 +305,7 @@ public final class HeatSourceHelper {
                     .min(java.util.Comparator.comparingLong(BlockPos::asLong))
                     .orElse(seed.pos());
             result.add(new HeatSource(anchor, seed.def(), seed.power(), seed.sourceTemp(),
-                    cells, seed.efficiency()));
+                    cells, seed.efficiency(), seed.conductivityRamp()));
         }
         return result;
     }
@@ -354,7 +356,7 @@ public final class HeatSourceHelper {
             }
         }
         return new HeatSource(start, def, first.power(), first.sourceTemp(),
-                cells, first.efficiency());
+                cells, first.efficiency(), first.conductivityRamp());
     }
 
     /**
@@ -397,14 +399,16 @@ public final class HeatSourceHelper {
             if (be instanceof IHeatSource heatSource) {
                 HeatSourceDef def = HeatSourceRegistry.byId(heatSource.getHeatSourceId());
                 if (def != null) {
-                    float power = heatSource.isHeatActive()
+                    boolean active = heatSource.isHeatActive();
+                    float ramp = ActiveWorkingTracker.ramp(level, pos, active, def);
+                    float power = active
                             ? def.powerAt(heatSource.getSourceTemperature())
                             : 0.0f;
                     if (power > 0.0f) {
-                        // Для контроллера мультиблока источником является вся конструкция
                         List<BlockPos> cells = MultiblockHeatHelper.structureCells(level, pos);
                         return new HeatSource(pos.immutable(), def, power,
-                                def.effectiveTemperature(heatSource.getSourceTemperature()), cells);
+                                def.effectiveTemperature(heatSource.getSourceTemperature()),
+                                cells, 1.0f, ramp);
                     }
                 }
                 return null;
@@ -453,13 +457,15 @@ public final class HeatSourceHelper {
         if (level.getBlockEntity(controllerPos) instanceof IHeatSource heatSource) {
             HeatSourceDef def = HeatSourceRegistry.byId(heatSource.getHeatSourceId());
             if (def != null) {
-                float power = heatSource.isHeatActive()
+                boolean active = heatSource.isHeatActive();
+                float ramp = ActiveWorkingTracker.ramp(level, controllerPos, active, def);
+                float power = active
                         ? def.powerAt(heatSource.getSourceTemperature())
                         : 0.0f;
                 if (power > 0.0f) {
                     List<BlockPos> cells = MultiblockHeatHelper.structureCells(level, controllerPos);
                     return new HeatSource(controllerPos.immutable(), def, power,
-                            def.effectiveTemperature(heatSource.getSourceTemperature()), cells);
+                            def.effectiveTemperature(heatSource.getSourceTemperature()), cells, 1.0f, ramp);
                 }
             }
         }

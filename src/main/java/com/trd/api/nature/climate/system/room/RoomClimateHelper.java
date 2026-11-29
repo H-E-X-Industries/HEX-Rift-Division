@@ -1,5 +1,6 @@
 package com.trd.api.nature.climate.system.room;
 
+import com.trd.api.nature.climate.system.ActiveWorkingTracker;
 import com.trd.api.nature.climate.system.HeatSourceDef;
 import com.trd.api.nature.climate.system.HeatSourceRegistry;
 import com.trd.api.nature.climate.system.IHeatSource;
@@ -64,6 +65,7 @@ public final class RoomClimateHelper {
 
         float deviceTemp = 1.0f; // ванильные источники: активное состояние = полная мощность
         float reserve = 1.0f;    // пассивные: запас эффективности из живого состояния
+        float ramp = 1.0f;
         HeatSourceDef def;
 
         if (HeatSourceRegistry.usesBlockEntity(state.getBlock())
@@ -75,6 +77,7 @@ public final class RoomClimateHelper {
             if (def == null) {
                 return null;
             }
+            ramp = ActiveWorkingTracker.ramp(level, pos, true, def);
             deviceTemp = heatSource.getSourceTemperature();
             if (def.powerAt(deviceTemp) <= 0.0f) {
                 return null;
@@ -99,7 +102,7 @@ public final class RoomClimateHelper {
             return null;
         }
 
-        float basePower = def.powerAt(deviceTemp) * reserve;
+        float basePower = def.powerAt(deviceTemp) * reserve * ramp;
         if (basePower <= 0.0f) {
             return null;
         }
@@ -107,7 +110,7 @@ public final class RoomClimateHelper {
         // Ощущаемый выход источника — в той же шкале, что и температура игрока.
         // Живой запас (лава остывает, лёд тает) срезает и цель, и мощность.
         float baseOutput = def.isCooling() ? def.coolingPower() : def.outputHeat();
-        float effectiveOutput = baseOutput * reserve;
+        float effectiveOutput = baseOutput * reserve * ramp;
         float target = def.isCooling()
                 ? NEUTRAL_TEMP - effectiveOutput
                 : NEUTRAL_TEMP + effectiveOutput;

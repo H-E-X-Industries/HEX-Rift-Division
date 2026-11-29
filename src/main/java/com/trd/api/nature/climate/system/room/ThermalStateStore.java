@@ -15,6 +15,7 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /**
@@ -101,13 +102,15 @@ public final class ThermalStateStore extends SavedData {
     }
 
     /**
-     * Активировать блок, если он — пассивный источник. Вызывается сканером контроллера
-     * для внутреннего объёма и оболочки комнаты. Блоки в обычном мире не активируются,
-     * поэтому их запас остаётся незатраченным (чистая ваниль).
+     * Активировать блок, если он — пассивный источник с механикой истощения.
+     * Вызывается сканером контроллера для внутреннего объёма и оболочки комнаты.
+     * Блоки в обычном мире не активируются, поэтому их запас остаётся незатраченным
+     * (чистая ваниль). Источники без истощения (текучая лава, огонь) не записываются
+     * вовсе — они всегда работают на полную мощность.
      */
     public static void activateIfPassive(ServerLevel level, BlockPos pos) {
         HeatSourceDef def = HeatSourceRegistry.resolveState(level.getBlockState(pos));
-        if (def != null && def.isPassive()) {
+        if (def != null && def.isPassive() && def.hasDepletion()) {
             get(level).activate(pos);
         }
     }
@@ -230,106 +233,25 @@ public final class ThermalStateStore extends SavedData {
                 dirty = true;
             }
 
-            if (newReserve <= 0.0f && def.depletedBlock() != null) {
-                Block depleted = BuiltInRegistries.BLOCK.get(def.depletedBlock());
-                if (depleted != null) {
-                    level.setBlock(pos, depleted.defaultBlockState(), 3);
-                    // Синхронное застывание: текучая лава вокруг источника превращается
-                    // в тот же depletedBlock разом, а не отдельно по истечении своего запаса.
-                    if (def.freezeRadius() > 0.0f) {
-                        freezeSurroundingFluid(level, pos, def.freezeRadius(), depleted);
-                    }
+            if (newReserve <= 0.0f) {
+                // Depletion: a campfire simply goes out (LIT=false); others are replaced
+                // by their depletedBlock (lava -> magma, magma -> basalt, ice -> water).
+                if (def.depletesToUnlit() && blockState.hasProperty(BlockStateProperties.LIT)) {
+                    level.setBlock(pos, blockState.setValue(BlockStateProperties.LIT, false), 3);
+                    states.remove(key);
+                    dirty = true;
+                    continue;
                 }
-                states.remove(key);
-                dirty = true;
-            }
-        }
-
-        if (dirty) setDirty();
-    }
-
-    /**
-     * Синхронно замораживает текучую часть источника (лава → базальт).
-     * Заменяет только текучую лаву в радиусе, не трогая остальные блоки.
-     */
-    private static void freezeSurroundingFluid(ServerLevel level, BlockPos center,
-                                               float radius, Block depleted) {
-        net.minecraft.world.level.block.state.BlockState depletedState = depleted.defaultBlockState();
-        int r = (int) Math.ceil(radius);
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (dx * dx + dy * dy + dz * dz > radius * radius) {
-                        continue;
+                if (def.depletedBlock() != null) {
+                    Block depleted = BuiltInRegistries.BLOCK.get(def.depletedBlock());
+                    if (depleted != null) {
+                        // Only the source block itself is replaced. Flowing lava around it is
+                        // left untouched: it recedes on its own once the parent source is gone.
+                        level.setBlock(pos, depleted.defaultBlockState(), 3);
                     }
-                    cursor.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                    if (cursor.equals(center)) {
-                        continue;
-                    }
-                    var fluid = level.getFluidState(cursor);
-                    // Только текучая лава (не источник — он уже заменён)
-                    if (fluid.is(net.minecraft.tags.FluidTags.LAVA) && !fluid.isSource()) {
-                        level.setBlock(cursor, depletedState, 3);
-                    }
+                    states.remove(key);
+                    dirty = true;
                 }
-            }
-        }
-    }
-
-    /**
-     * Тиковый шаг вероятностного таяния льда (вызывается каждый тик).
-     * <p>
-     * Чем выше температура комнаты, тем выше шанс растаять за ролл и тем короче
-     * кулдаун между роллами. При успешном ролле запас уменьшается на {@code melt.loss()}.
-     * Вне герметичной комнаты лёд не тает (нефизичный источник).
-     */
-    public void tickMelting(ServerLevel level) {
-        if (states.isEmpty()) return;
-
-        boolean dirty = false;
-        long gameTime = level.getGameTime();
-        long[] keys = states.keySet().toLongArray();
-        for (long key : keys) {
-            BlockPos pos = BlockPos.of(key);
-            BlockState blockState = level.getBlockState(pos);
-            HeatSourceDef def = HeatSourceRegistry.resolveState(blockState);
-
-            // Только охладители с профилем таяния (лёд, пакед, блю)
-            if (def == null || !def.isPassive() || !def.isCooling() || def.melt() == null) {
-                continue;
-            }
-
-            var stored = states.get(key);
-            if (stored == null || !stored.physical()) {
-                continue;
-            }
-
-            SealedRoom room = findRoom(level, pos);
-            if (room == null) {
-                continue;
-            }
-
-            HeatSourceDef.MeltParams melt = def.melt();
-            float roomTemp = room.getRoomTemperature();
-            int cooldown = melt.cooldownAt(roomTemp, def.surfaceTemp());
-
-            // Детерминированный «ролл-таймер»: каждый блок проверяется раз в `cooldown` тиков,
-            // но фаза сдвинута по позиции, чтобы все льдины не таяли одновременно.
-            long phase = pos.asLong() & 0xFFFFL;
-            if ((gameTime + phase) % cooldown != 0L) {
-                continue;
-            }
-
-            float chance = melt.chanceAt(roomTemp, def.surfaceTemp());
-            if (level.random.nextFloat() >= chance) {
-                continue;
-            }
-
-            float nextReserve = Math.max(0.0f, stored.reserve() - melt.loss());
-            if (Math.abs(nextReserve - stored.reserve()) > 1.0e-5f) {
-                states.put(key, stored.withReserve(nextReserve));
-                dirty = true;
             }
         }
 
@@ -414,32 +336,36 @@ public final class ThermalStateStore extends SavedData {
     }
 
     /**
-     * Расход / простой / восстановление запаса за один секундный шаг.
+     * Drain / idle / restore of the reserve in one one-second step.
      * <ul>
-     *   <li>работа &gt; 0 — комментарий на стороне источника: запас тратится;</li>
-     *   <li>работа == 0 — равновесие, запас не тратится;</li>
-     *   <li>среда «сильнее» источника в {@code restoreFactor} раз — запас восстанавливается.</li>
+     *   <li>HEATER - reserve drains proportionally to the work (temperature imbalance
+     *       with the room): {@code drainRate x work} per second;</li>
+     *   <li>COOLER - melting scales with the environment temperature: the hotter, the
+     *       larger the per-step drain (up to {@link HeatSourceDef#MAX_MELT_DRAIN} at
+     *       {@link HeatSourceDef#MAX_MELT_TEMP}), see {@link HeatSourceDef#meltDrainAt(float)};</li>
+     *   <li>environment "stronger" than the source by {@code restoreFactor} - reserve restores.</li>
      * </ul>
      */
     private static float updateReserve(HeatSourceDef def, float reserve, float roomTemp) {
-        float sourceTemp = def.temperatureAt(reserve);
-        float work = def.isCooling()
-                ? roomTemp - sourceTemp
-                : sourceTemp - roomTemp;
-        work = Mth.clamp(work / def.workSpan(), 0.0f, 1.0f);
-
-        float next = reserve - def.drainRate() * work;
+        float next;
+        if (def.isCooling()) {
+            next = reserve - def.meltDrainAt(roomTemp);
+        } else {
+            float sourceTemp = def.temperatureAt(reserve);
+            float work = Mth.clamp((sourceTemp - roomTemp) / def.workSpan(), 0.0f, 1.0f);
+            next = reserve - def.drainRate() * work;
+        }
 
         boolean restore;
         if (def.isCooling()) {
-            // Для обычного льда surfaceTemp == 0, поэтому «2 раза холоднее» не определено —
-            // используется абсолютный порог restoreBelow (по умолчанию −10 °C).
+            // For plain ice surfaceTemp == 0, so "twice colder" is undefined -
+            // the absolute restoreBelow threshold is used instead (-10 C by default).
             float limit = def.surfaceTemp() == 0.0f
                     ? -Math.abs(def.restoreBelow())
                     : def.surfaceTemp() / def.restoreFactor();
             restore = roomTemp <= limit;
         } else {
-            restore = roomTemp >= def.restoreFactor() * sourceTemp;
+            restore = roomTemp >= def.restoreFactor() * def.temperatureAt(reserve);
         }
         if (restore) {
             next += def.restoreRate();
