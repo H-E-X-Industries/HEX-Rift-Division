@@ -14,9 +14,9 @@ import java.util.function.Supplier;
 
 /**
  * Compact fluorescent lamp (CFL) fixture.
- * Light level: 13.
+ * Base light level: 15 (extended air light radius: 7 blocks at level 15).
  * Power consumption: 3 energy units/tick.
- * Durability wear: 0.003f per random tick (high longevity, features ignition starter flicker).
+ * Durability wear: 0.003f per random tick (high longevity, crisp starter ignition).
  */
 public class FluorescentLampBlock extends ElectricLampBlock {
     // Compact voxel shapes for CFL fixture (6x11.5x6 pixels)
@@ -32,7 +32,17 @@ public class FluorescentLampBlock extends ElectricLampBlock {
     public FluorescentLampBlock(Properties properties,
                                 Supplier<? extends Item> lampItemSupplier,
                                 Supplier<? extends Block> socketBlockSupplier) {
-        super(properties, 13, lampItemSupplier, socketBlockSupplier);
+        super(properties, 15, lampItemSupplier, socketBlockSupplier);
+    }
+
+    @Override
+    public int getExtendedLightRadius() {
+        return 7;
+    }
+
+    @Override
+    public int getExtendedLightLevel() {
+        return 15;
     }
 
     @Override

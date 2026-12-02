@@ -16,7 +16,11 @@ public class LightEnergyStorage implements IEnergyStorage {
 
     @Override
     public int receiveEnergy(int maxReceive, boolean simulate) {
-        return (int) receiver.receiveEnergy(maxReceive, simulate);
+        if (maxReceive <= 0) {
+            return 0;
+        }
+        long received = receiver.receiveEnergy(maxReceive, simulate);
+        return (int) Math.max(0L, Math.min(received, Integer.MAX_VALUE));
     }
 
     @Override

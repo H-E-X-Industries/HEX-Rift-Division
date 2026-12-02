@@ -300,6 +300,13 @@ public class ModBlockEntities {
                     ModBlocks.FLOODLIGHT.get()
             ).build(null));
 
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity>> LINEAR_FIXTURE_BE =
+            BLOCK_ENTITIES.register("linear_fixture_be", () -> BlockEntityType.Builder.of(
+                    com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity::new,
+                    ModBlocks.SINGLE_TUBE_FIXTURE.get(),
+                    ModBlocks.DOUBLE_TUBE_FIXTURE.get()
+            ).build(null));
+
     public static void register(IEventBus eventBus) {
         BLOCK_ENTITIES.register(eventBus);
     }

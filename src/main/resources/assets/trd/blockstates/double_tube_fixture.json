@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "trd:block/double_tube_fixture"
+    }
+  }
+}

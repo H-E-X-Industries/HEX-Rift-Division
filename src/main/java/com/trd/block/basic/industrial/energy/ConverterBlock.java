@@ -34,22 +34,23 @@ public class ConverterBlock extends BaseEntityBlock {
     // --- ВАЖНО: УВЕДОМЛЕНИЕ СЕТИ ПРИ УСТАНОВКЕ ---
     @Override
     public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
-        if (!level.isClientSide) {
-            // Говорим менеджеру: "Тут появился новый узел, подключи его!"
-            EnergyNetworkManager.get((ServerLevel) level).addNode(pos);
-        }
         super.onPlace(state, level, pos, oldState, isMoving);
+        if (!level.isClientSide && !state.is(oldState.getBlock())) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
     // --- ВАЖНО: УВЕДОМЛЕНИЕ СЕТИ ПРИ УДАЛЕНИИ ---
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (state.getBlock() != newState.getBlock()) {
-            if (!level.isClientSide) {
-                // Говорим менеджеру: "Узел исчез, перестрой сеть!"
-                EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
-            }
-            super.onRemove(state, level, pos, newState, isMoving);
+        boolean blockChanged = !state.is(newState.getBlock());
+        super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged && !level.isClientSide) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
         }
     }
 

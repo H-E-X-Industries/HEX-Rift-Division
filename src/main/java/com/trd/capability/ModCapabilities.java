@@ -142,6 +142,11 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
                 (be, side) -> be.getEnergyReceiver(side)
         );
+        event.registerBlockEntity(
+                ENERGY_RECEIVER,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
+                (be, side) -> be.getEnergyReceiver(side)
+        );
 
         // IEnergyConnector
         event.registerBlockEntity(
@@ -162,6 +167,11 @@ public class ModCapabilities {
         event.registerBlockEntity(
                 ENERGY_CONNECTOR,
                 com.trd.block.entity.ModBlockEntities.WIRE_BE.get(),
+                (be, side) -> be.getEnergyConnector(side)
+        );
+        event.registerBlockEntity(
+                ENERGY_CONNECTOR,
+                com.trd.block.entity.ModBlockEntities.PAINTABLE_WIRE_BE.get(),
                 (be, side) -> be.getEnergyConnector(side)
         );
         event.registerBlockEntity(
@@ -249,6 +259,11 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
                 (be, side) -> be.getEnergyConnector(side)
         );
+        event.registerBlockEntity(
+                ENERGY_CONNECTOR,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
+                (be, side) -> be.getEnergyConnector(side)
+        );
 
         // Forge Energy Block Capability
         event.registerBlockEntity(
@@ -269,6 +284,11 @@ public class ModCapabilities {
         event.registerBlockEntity(
                 net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
                 com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
+                (be, side) -> be.getEnergyStorage(side)
+        );
+        event.registerBlockEntity(
+                net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
                 (be, side) -> be.getEnergyStorage(side)
         );
 

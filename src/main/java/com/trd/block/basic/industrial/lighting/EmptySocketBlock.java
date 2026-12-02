@@ -120,12 +120,13 @@ public class EmptySocketBlock extends Block implements EntityBlock {
     protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
         if (!state.is(oldState.getBlock()) && !level.isClientSide()) {
+            level.invalidateCapabilities(pos);
             Direction connectionSide = state.getValue(FACING).getOpposite();
             BlockPos wirePos = pos.relative(connectionSide);
             level.neighborChanged(wirePos, state.getBlock(), pos);
             level.updateNeighborsAt(pos, state.getBlock());
             if (level instanceof ServerLevel serverLevel) {
-                EnergyNetworkManager.get(serverLevel).addNode(pos);
+                EnergyNetworkManager.get(serverLevel).refreshNode(pos);
             }
         }
     }
@@ -135,19 +136,20 @@ public class EmptySocketBlock extends Block implements EntityBlock {
         super.neighborChanged(state, level, pos, block, fromPos, isMoving);
         if (!level.isClientSide()) {
             if (!state.canSurvive(level, pos)) {
-                dropResources(state, level, pos, level.getBlockEntity(pos));
-                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                level.destroyBlock(pos, true);
             }
         }
     }
 
     @Override
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!state.is(newState.getBlock())) {
+        boolean blockChanged = !state.is(newState.getBlock());
+        super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged) {
             if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+                level.invalidateCapabilities(pos);
                 EnergyNetworkManager.get(serverLevel).removeNode(pos);
             }
-            super.onRemove(state, level, pos, newState, isMoving);
             level.updateNeighborsAt(pos, state.getBlock());
         }
     }
@@ -182,6 +184,9 @@ public class EmptySocketBlock extends Block implements EntityBlock {
                         socketBE.setDurability(durability);
                         socketBE.setBroken(isBroken);
                         socketBE.updateLitState();
+                    }
+                    if (level instanceof ServerLevel serverLevel) {
+                        EnergyNetworkManager.get(serverLevel).refreshNode(pos);
                     }
 
                     level.playSound(null, pos, SoundEvents.LANTERN_PLACE, SoundSource.BLOCKS, 0.9f, 1.2f);

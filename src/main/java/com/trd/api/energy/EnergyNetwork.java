@@ -35,11 +35,36 @@ public class EnergyNetwork {
     }
 
     public void tick(ServerLevel level) {
-        // 1. Валидация узлов
+        // 1. Validate nodes and prune any invalid/removed nodes cleanly from BOTH network and manager.allNodes
         int sizeBefore = nodes.size();
-        nodes.removeIf(node -> !node.isValid(level) || node.getNetwork() != this);
+        Iterator<EnergyNode> validIt = nodes.iterator();
+        while (validIt.hasNext()) {
+            EnergyNode node = validIt.next();
+            if (node.getNetwork() != this) {
+                validIt.remove();
+            } else if (!node.isValid(level)) {
+                validIt.remove();
+                node.setNetwork(null);
+                manager.pruneDeadNode(node.getPos(), node);
+            }
+        }
+
+        if (nodes.isEmpty()) {
+            manager.removeNetwork(this);
+            return;
+        }
 
         if (nodes.size() < sizeBefore) {
+            if (nodes.size() < 2) {
+                List<EnergyNode> remaining = new ArrayList<>(nodes);
+                nodes.clear();
+                manager.removeNetwork(this);
+                for (EnergyNode orphan : remaining) {
+                    orphan.setNetwork(null);
+                    manager.reAddNode(orphan.getPos(), this);
+                }
+                return;
+            }
             verifyConnectivity();
         }
 
@@ -62,7 +87,7 @@ public class EnergyNetwork {
         for (EnergyNode node : nodes) {
             if (!level.isLoaded(node.getPos())) continue;
             BlockEntity be = level.getBlockEntity(node.getPos());
-            if (be == null) continue;
+            if (be == null || be.isRemoved()) continue;
 
             IEnergyProvider prov = level.getCapability(ModCapabilities.ENERGY_PROVIDER, node.getPos(), null);
             IEnergyReceiver rec = level.getCapability(ModCapabilities.ENERGY_RECEIVER, node.getPos(), null);
@@ -149,45 +174,56 @@ public class EnergyNetwork {
             List<IEnergyReceiver> consumers = machinesByPriority.get(currentPriority);
             List<BatteryInfo> batteries = batteriesByPriority.get(currentPriority);
 
-            Map<IEnergyReceiver, Long> demands = new IdentityHashMap<>();
-            long totalLevelDemand = 0;
-
-            // Машины
+            // 3a. Feed machine/lighting consumers at this priority first (consumers may draw from any BOTH battery, LOW -> NORMAL -> HIGH)
+            Map<IEnergyReceiver, Long> machineDemands = new IdentityHashMap<>();
+            long totalMachineDemand = 0;
             for (IEnergyReceiver r : consumers) {
                 long needed = Math.min(r.getMaxEnergyStored() - r.getEnergyStored(), r.getReceiveSpeed());
                 if (needed > 0) {
-                    demands.put(r, needed);
-                    totalLevelDemand += needed;
+                    machineDemands.put(r, needed);
+                    totalMachineDemand += needed;
                 }
             }
 
-            // Батареи
+            if (totalMachineDemand > 0) {
+                if (floatingEnergy < totalMachineDemand) {
+                    long deficit = totalMachineDemand - floatingEnergy;
+                    long drawn = drawFromBatteriesForConsumers(deficit, batteriesByPriority, activeProviders);
+                    floatingEnergy += drawn;
+                }
+                long toMachines = Math.min(floatingEnergy, totalMachineDemand);
+                if (toMachines > 0) {
+                    Set<IEnergyReceiver> receivers = new HashSet<>(machineDemands.keySet());
+                    long used = distributeProportionally(toMachines, receivers, machineDemands, activeProviders);
+                    floatingEnergy -= used;
+                }
+            }
+
+            // 3b. Charge batteries at this priority (batteries only pull from strictly lower-priority batteries)
+            Map<IEnergyReceiver, Long> batteryDemands = new IdentityHashMap<>();
+            long totalBatteryDemand = 0;
             for (BatteryInfo bat : batteries) {
                 if (bat.canInput() && bat.receiver.canReceive()) {
                     long needed = Math.min(bat.receiver.getMaxEnergyStored() - bat.receiver.getEnergyStored(), bat.receiver.getReceiveSpeed());
                     if (needed > 0) {
-                        demands.put(bat.receiver, needed);
-                        totalLevelDemand += needed;
+                        batteryDemands.put(bat.receiver, needed);
+                        totalBatteryDemand += needed;
                     }
                 }
             }
 
-            if (totalLevelDemand == 0) continue;
-
-            // Если энергии не хватает, грабим нижние уровни
-            if (floatingEnergy < totalLevelDemand) {
-                long deficit = totalLevelDemand - floatingEnergy;
-                long stolenEnergy = stealFromLowerPriorities(currentPriority, deficit, batteriesByPriority, activeProviders);
-                floatingEnergy += stolenEnergy;
-            }
-
-            // Раздаем энергию
-            long energyToDistribute = Math.min(floatingEnergy, totalLevelDemand);
-
-            if (energyToDistribute > 0) {
-                Set<IEnergyReceiver> allReceivers = new HashSet<>(demands.keySet());
-                long used = distributeProportionally(energyToDistribute, allReceivers, demands, activeProviders);
-                floatingEnergy -= used;
+            if (totalBatteryDemand > 0) {
+                if (floatingEnergy < totalBatteryDemand) {
+                    long deficit = totalBatteryDemand - floatingEnergy;
+                    long stolenEnergy = stealFromLowerPriorities(currentPriority, deficit, batteriesByPriority, activeProviders);
+                    floatingEnergy += stolenEnergy;
+                }
+                long toBatteries = Math.min(floatingEnergy, totalBatteryDemand);
+                if (toBatteries > 0) {
+                    Set<IEnergyReceiver> receivers = new HashSet<>(batteryDemands.keySet());
+                    long used = distributeProportionally(toBatteries, receivers, batteryDemands, activeProviders);
+                    floatingEnergy -= used;
+                }
             }
         }
 
@@ -200,28 +236,51 @@ public class EnergyNetwork {
     }
 
     /**
-     * Ищет батареи в приоритетах НИЖЕ указанного и заставляет их отдать энергию.
+     * Allows machine/lighting consumers to draw power from any outputting battery (draining LOW -> NORMAL -> HIGH).
      */
+    private long drawFromBatteriesForConsumers(long amountNeeded,
+                                               Map<IEnergyReceiver.Priority, List<BatteryInfo>> allBatteries,
+                                               Map<IEnergyProvider, Long> providerPool) {
+        long gathered = 0;
+        IEnergyReceiver.Priority[] order = {
+                IEnergyReceiver.Priority.LOW,
+                IEnergyReceiver.Priority.NORMAL,
+                IEnergyReceiver.Priority.HIGH
+        };
+        for (IEnergyReceiver.Priority p : order) {
+            if (gathered >= amountNeeded) break;
+            for (BatteryInfo bat : allBatteries.get(p)) {
+                if (gathered >= amountNeeded) break;
+                if (bat.canOutput() && bat.provider.canExtract()) {
+                    long available = Math.min(bat.provider.getEnergyStored(), bat.provider.getProvideSpeed());
+                    long alreadyPromised = providerPool.getOrDefault(bat.provider, 0L);
+                    available -= alreadyPromised;
+                    if (available > 0) {
+                        long toTake = Math.min(available, amountNeeded - gathered);
+                        providerPool.merge(bat.provider, toTake, Long::sum);
+                        gathered += toTake;
+                    }
+                }
+            }
+        }
+        return gathered;
+    }
+
     /**
-     * Ищет батареи в приоритетах НИЖЕ (и в ТЕКУЩЕМ) и заставляет их отдать энергию.
+     * Ищет батареи в приоритетах НИЖЕ указанного и заставляет их отдать энергию.
      */
     private long stealFromLowerPriorities(IEnergyReceiver.Priority currentPriority, long amountNeeded,
                                           Map<IEnergyReceiver.Priority, List<BatteryInfo>> allBatteries,
                                           Map<IEnergyProvider, Long> providerPool) {
         long gathered = 0;
 
-        // ИСПРАВЛЕНИЕ: Порядок "грабежа".
-        // Сначала забираем у самых неважных (LOW), а если не хватило - берем у батарей СВОЕГО же уровня.
+        // Only steal from strictly lower-priority batteries when charging higher-priority batteries
         List<IEnergyReceiver.Priority> prioritiesToSearch = new ArrayList<>();
         if (currentPriority == IEnergyReceiver.Priority.HIGH) {
             prioritiesToSearch.add(IEnergyReceiver.Priority.LOW);
             prioritiesToSearch.add(IEnergyReceiver.Priority.NORMAL);
-            prioritiesToSearch.add(IEnergyReceiver.Priority.HIGH); // Свои
         } else if (currentPriority == IEnergyReceiver.Priority.NORMAL) {
             prioritiesToSearch.add(IEnergyReceiver.Priority.LOW);
-            prioritiesToSearch.add(IEnergyReceiver.Priority.NORMAL); // Свои
-        } else {
-            prioritiesToSearch.add(IEnergyReceiver.Priority.LOW); // Свои
         }
 
         for (IEnergyReceiver.Priority p : prioritiesToSearch) {
@@ -520,6 +579,10 @@ public class EnergyNetwork {
         }
         other.nodes.clear();
         manager.removeNetwork(other);
+    }
+
+    public boolean containsNode(EnergyNode node) {
+        return nodes.contains(node);
     }
 
     public UUID getId() { return id; }

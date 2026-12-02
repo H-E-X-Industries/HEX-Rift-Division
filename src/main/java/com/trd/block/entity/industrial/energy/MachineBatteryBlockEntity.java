@@ -170,6 +170,8 @@ public class MachineBatteryBlockEntity extends EnergyNodeBlockEntity
 
         setChanged();
         if (level != null && !level.isClientSide) {
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(worldPosition);
+            level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
         return true;
@@ -205,6 +207,8 @@ public class MachineBatteryBlockEntity extends EnergyNodeBlockEntity
 
         setChanged();
         if (level != null && !level.isClientSide) {
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(worldPosition);
+            level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
         return extracted;
@@ -255,9 +259,8 @@ public class MachineBatteryBlockEntity extends EnergyNodeBlockEntity
 
     @Override
     public void onLoad() {
-        super.onLoad();
-
         recalculateCellStats();
+        super.onLoad();
     }
 
 
@@ -314,8 +317,7 @@ public class MachineBatteryBlockEntity extends EnergyNodeBlockEntity
             if (stack.isEmpty())
                 continue;
 
-            long spaceAvailable = capacity - energy;
-            if (energy <= 0 && spaceAvailable <= 0)
+            if (energy <= 0)
                 continue; // нет энергии для зарядки
 
             boolean charged = false;
@@ -550,6 +552,8 @@ public class MachineBatteryBlockEntity extends EnergyNodeBlockEntity
         }
         setChanged();
         if (level != null && !level.isClientSide) {
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(worldPosition);
+            level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
     }

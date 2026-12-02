@@ -1,0 +1,8 @@
+# Unlit opaque material for TRD Universal E27 Ceramic Lamp Socket
+newmtl socket_mat
+Ka 0.0 0.0 0.0
+Kd 1.0 1.0 1.0
+Ks 0.0 0.0 0.0
+d 1.0
+illum 1
+map_Kd #socket_tex

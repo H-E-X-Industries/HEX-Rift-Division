@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 
 /**
  * Modern solid-state industrial LED lamp fixture.
- * Light level: 15 (maximum).
+ * Base light level: 15 (extended air light radius: 7 blocks at level 15, matching E27 CFL brightness).
  * Power consumption: 1 energy unit/tick (high efficiency).
  * Durability wear: 0.0f (no filament burnout).
  */
@@ -33,6 +33,16 @@ public class LedLampBlock extends ElectricLampBlock {
                         Supplier<? extends Item> lampItemSupplier,
                         Supplier<? extends Block> socketBlockSupplier) {
         super(properties, 15, lampItemSupplier, socketBlockSupplier);
+    }
+
+    @Override
+    public int getExtendedLightRadius() {
+        return 7;
+    }
+
+    @Override
+    public int getExtendedLightLevel() {
+        return 15;
     }
 
     @Override

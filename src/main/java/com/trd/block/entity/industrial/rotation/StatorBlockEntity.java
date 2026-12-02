@@ -105,11 +105,17 @@ public class StatorBlockEntity extends KineticNodeBlockEntity implements IEnergy
 
     @Override
     public long extractEnergy(long maxExtract, boolean simulate) {
+        if (maxExtract <= 0 || energyStored <= 0) {
+            return 0;
+        }
         long toExtract = Math.min(energyStored, Math.min(maxExtract, MAX_EXTRACT));
+        if (toExtract <= 0) {
+            return 0;
+        }
         if (!simulate) {
             energyStored -= toExtract;
             setChanged();
-            if (toExtract > 0 && activelyGeneratingTicks <= 0) {
+            if (activelyGeneratingTicks <= 0) {
                 activelyGeneratingTicks = 20;
                 if (!wasGenerating) {
                     wasGenerating = true;
@@ -327,6 +333,33 @@ public class StatorBlockEntity extends KineticNodeBlockEntity implements IEnergy
                     net.requestRecalculation();
                 }
             }
+        }
+    }
+
+    // ===================== ENERGY LIFECYCLE =====================
+
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof ServerLevel serverLevel) {
+            com.trd.api.energy.EnergyNetworkManager.get(serverLevel).refreshNode(worldPosition);
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        super.setRemoved();
+        if (level instanceof ServerLevel serverLevel) {
+            serverLevel.invalidateCapabilities(worldPosition);
+            com.trd.api.energy.EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
+        }
+    }
+
+    @Override
+    public void onChunkUnloaded() {
+        super.onChunkUnloaded();
+        if (level instanceof ServerLevel serverLevel) {
+            com.trd.api.energy.EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
         }
     }
 

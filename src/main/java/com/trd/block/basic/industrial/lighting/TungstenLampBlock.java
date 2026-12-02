@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 
 /**
  * Standard incandescent tungsten coil lamp fixture (A60 bulb).
- * Light level: 12.
+ * Base light level: 15 (extended air light radius: 5 blocks at level 15).
  * Power consumption: 6 energy units/tick.
  * Durability wear: 0.01f per random tick (balanced service life).
  */
@@ -32,7 +32,17 @@ public class TungstenLampBlock extends ElectricLampBlock {
     public TungstenLampBlock(Properties properties,
                             Supplier<? extends Item> lampItemSupplier,
                             Supplier<? extends Block> socketBlockSupplier) {
-        super(properties, 12, lampItemSupplier, socketBlockSupplier);
+        super(properties, 15, lampItemSupplier, socketBlockSupplier);
+    }
+
+    @Override
+    public int getExtendedLightRadius() {
+        return 5;
+    }
+
+    @Override
+    public int getExtendedLightLevel() {
+        return 15;
     }
 
     @Override

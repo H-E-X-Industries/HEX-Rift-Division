@@ -102,6 +102,20 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
         return maxLightLevel;
     }
 
+    /**
+     * Maximum extended room illumination radius (in blocks) for invisible helper light nodes.
+     */
+    public int getExtendedLightRadius() {
+        return 0;
+    }
+
+    /**
+     * Light level (1..15) emitted by extended helper air light nodes around this lamp.
+     */
+    public int getExtendedLightLevel() {
+        return maxLightLevel;
+    }
+
     public Item getLampItem() {
         return lampItemSupplier.get();
     }
@@ -177,12 +191,13 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
     protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
         if (!state.is(oldState.getBlock()) && !level.isClientSide()) {
+            level.invalidateCapabilities(pos);
             Direction connectionSide = state.getValue(FACING).getOpposite();
             BlockPos wirePos = pos.relative(connectionSide);
             level.neighborChanged(wirePos, state.getBlock(), pos);
             level.updateNeighborsAt(pos, state.getBlock());
             if (level instanceof ServerLevel serverLevel) {
-                EnergyNetworkManager.get(serverLevel).addNode(pos);
+                EnergyNetworkManager.get(serverLevel).refreshNode(pos);
             }
         }
     }
@@ -192,19 +207,42 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
         super.neighborChanged(state, level, pos, block, fromPos, isMoving);
         if (!level.isClientSide()) {
             if (!state.canSurvive(level, pos)) {
-                dropResources(state, level, pos, level.getBlockEntity(pos));
-                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                if (level.getBlockEntity(pos) instanceof SocketBlockEntity socketBE && level instanceof ServerLevel sl) {
+                    socketBE.cleanupLightNodes(sl);
+                }
+                level.destroyBlock(pos, true);
+                return;
+            }
+            if (level.getBlockEntity(pos) instanceof SocketBlockEntity socketBE) {
+                socketBE.markLightNodesDirty();
             }
         }
     }
 
     @Override
+    public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
+        if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            if (level.getBlockEntity(pos) instanceof SocketBlockEntity socketBE) {
+                socketBE.cleanupLightNodes(serverLevel);
+            }
+        }
+        return super.playerWillDestroy(level, pos, state, player);
+    }
+
+    @Override
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!state.is(newState.getBlock())) {
+        boolean blockChanged = !state.is(newState.getBlock());
+        if (blockChanged && !level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            if (level.getBlockEntity(pos) instanceof SocketBlockEntity socketBE) {
+                socketBE.cleanupLightNodes(serverLevel);
+            }
+        }
+        super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged) {
             if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+                level.invalidateCapabilities(pos);
                 EnergyNetworkManager.get(serverLevel).removeNode(pos);
             }
-            super.onRemove(state, level, pos, newState, isMoving);
             level.updateNeighborsAt(pos, state.getBlock());
         }
     }
@@ -227,8 +265,9 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
             if (newDurability <= 0.0f) {
                 socketBE.setDurability(0.0f);
                 socketBE.setBroken(true);
+                socketBE.cleanupLightNodes(level);
 
-                level.setBlock(pos, state.setValue(BROKEN, true).setValue(LIT, false), Block.UPDATE_CLIENTS);
+                level.setBlock(pos, state.setValue(BROKEN, true).setValue(LIT, false).setValue(LIGHT_LEVEL, 0), Block.UPDATE_CLIENTS);
                 level.playSound(null, pos, SoundEvents.GLASS_BREAK, SoundSource.BLOCKS, 0.8f, 1.1f);
                 level.sendParticles(ParticleTypes.SMOKE,
                         pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
@@ -283,6 +322,9 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
                 durability = socketBE.getDurability();
                 isBroken = socketBE.isBroken() || isBroken;
                 savedEnergy = socketBE.getEnergyStored();
+                if (level instanceof ServerLevel sl) {
+                    socketBE.cleanupLightNodes(sl);
+                }
             }
 
             BlockState socketState = getSocketBlock().defaultBlockState().setValue(EmptySocketBlock.FACING, facing);
@@ -290,6 +332,9 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
 
             if (level.getBlockEntity(pos) instanceof SocketBlockEntity newSocketBE) {
                 newSocketBE.setEnergyStored(savedEnergy);
+            }
+            if (level instanceof ServerLevel serverLevel) {
+                EnergyNetworkManager.get(serverLevel).refreshNode(pos);
             }
 
             if (isBroken) {
@@ -312,11 +357,6 @@ public abstract class ElectricLampBlock extends Block implements EntityBlock {
     @Override
     @SuppressWarnings("deprecation")
     public java.util.List<ItemStack> getDrops(BlockState state, net.minecraft.world.level.storage.loot.LootParams.Builder builder) {
-        ItemStack tool = builder.getOptionalParameter(net.minecraft.world.level.storage.loot.parameters.LootContextParams.TOOL);
-        if (tool == null || !tool.isCorrectToolForDrops(state)) {
-            return java.util.Collections.emptyList();
-        }
-
         java.util.List<ItemStack> drops = new java.util.ArrayList<>();
         drops.add(new ItemStack(getSocketBlock()));
 

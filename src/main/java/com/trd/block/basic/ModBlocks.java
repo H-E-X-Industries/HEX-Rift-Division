@@ -537,7 +537,7 @@ public class ModBlocks {
                             .strength(1.5f, 4.0f)
                             .sound(net.minecraft.world.level.block.SoundType.COPPER)
                             .noOcclusion()
-                            .requiresCorrectToolForDrops()));
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK)));
 
     public static final DeferredBlock<com.trd.block.basic.industrial.lighting.CarbonLampBlock> CARBON_LAMP =
             BLOCKS.register("carbon_lamp", () -> new com.trd.block.basic.industrial.lighting.CarbonLampBlock(
@@ -546,7 +546,7 @@ public class ModBlocks {
                             .sound(net.minecraft.world.level.block.SoundType.GLASS)
                             .noOcclusion()
                             .randomTicks()
-                            .requiresCorrectToolForDrops(),
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     () -> com.trd.item.ModItems.CARBON_LAMP.get(),
                     () -> EMPTY_SOCKET.get()));
 
@@ -557,7 +557,7 @@ public class ModBlocks {
                             .sound(net.minecraft.world.level.block.SoundType.GLASS)
                             .noOcclusion()
                             .randomTicks()
-                            .requiresCorrectToolForDrops(),
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     () -> com.trd.item.ModItems.TUNGSTEN_LAMP.get(),
                     () -> EMPTY_SOCKET.get()));
 
@@ -568,7 +568,7 @@ public class ModBlocks {
                             .sound(net.minecraft.world.level.block.SoundType.GLASS)
                             .noOcclusion()
                             .randomTicks()
-                            .requiresCorrectToolForDrops(),
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     () -> com.trd.item.ModItems.FLUORESCENT_LAMP.get(),
                     () -> EMPTY_SOCKET.get()));
 
@@ -579,9 +579,39 @@ public class ModBlocks {
                             .sound(net.minecraft.world.level.block.SoundType.GLASS)
                             .noOcclusion()
                             .randomTicks()
-                            .requiresCorrectToolForDrops(),
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     () -> com.trd.item.ModItems.LED_LAMP.get(),
                     () -> EMPTY_SOCKET.get()));
+
+    public static final DeferredBlock<com.trd.block.basic.industrial.lighting.LampLightBlock> LAMP_LIGHT =
+            BLOCKS.register("lamp_light", () -> new com.trd.block.basic.industrial.lighting.LampLightBlock(
+                    BlockBehaviour.Properties.of()
+                            .replaceable()
+                            .noCollission()
+                            .noOcclusion()
+                            .noLootTable()
+                            .air()
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.DESTROY)
+                            .randomTicks()
+                            .lightLevel(state -> state.getValue(com.trd.block.basic.industrial.lighting.LampLightBlock.LEVEL))));
+
+    public static final DeferredBlock<com.trd.block.basic.industrial.lighting.LinearFixtureBlock> SINGLE_TUBE_FIXTURE =
+            BLOCKS.register("single_tube_fixture", () -> new com.trd.block.basic.industrial.lighting.LinearFixtureBlock(
+                    BlockBehaviour.Properties.of()
+                            .strength(1.8f, 4.5f)
+                            .sound(net.minecraft.world.level.block.SoundType.METAL)
+                            .noOcclusion()
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
+                    1));
+
+    public static final DeferredBlock<com.trd.block.basic.industrial.lighting.LinearFixtureBlock> DOUBLE_TUBE_FIXTURE =
+            BLOCKS.register("double_tube_fixture", () -> new com.trd.block.basic.industrial.lighting.LinearFixtureBlock(
+                    BlockBehaviour.Properties.of()
+                            .strength(2.0f, 5.0f)
+                            .sound(net.minecraft.world.level.block.SoundType.METAL)
+                            .noOcclusion()
+                            .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
+                    2));
 
     public static final DeferredBlock<com.trd.block.basic.industrial.lighting.FloodlightBlock> FLOODLIGHT =
             BLOCKS.register("floodlight", () -> new com.trd.block.basic.industrial.lighting.FloodlightBlock(
@@ -589,23 +619,6 @@ public class ModBlocks {
                             .strength(3.0f, 6.0f)
                             .sound(net.minecraft.world.level.block.SoundType.METAL)
                             .requiresCorrectToolForDrops()));
-
-    public static final DeferredBlock<com.trd.block.basic.industrial.lighting.UnlitTorchBlock> UNLIT_TORCH =
-            BLOCKS.register("unlit_torch", () -> new com.trd.block.basic.industrial.lighting.UnlitTorchBlock(
-                    BlockBehaviour.Properties.of()
-                            .noCollission()
-                            .instabreak()
-                            .sound(net.minecraft.world.level.block.SoundType.WOOD)
-                            .pushReaction(net.minecraft.world.level.material.PushReaction.DESTROY)));
-
-    public static final DeferredBlock<com.trd.block.basic.industrial.lighting.UnlitWallTorchBlock> UNLIT_WALL_TORCH =
-            BLOCKS.register("unlit_wall_torch", () -> new com.trd.block.basic.industrial.lighting.UnlitWallTorchBlock(
-                    BlockBehaviour.Properties.of()
-                            .noCollission()
-                            .instabreak()
-                            .sound(net.minecraft.world.level.block.SoundType.WOOD)
-                            .dropsLike(UNLIT_TORCH.get())
-                            .pushReaction(net.minecraft.world.level.material.PushReaction.DESTROY)));
 
     public static final DeferredBlock<com.trd.block.basic.deco.LampBlock> ROUND_LAMP = registerBlock("round_lamp",
             () -> new com.trd.block.basic.deco.LampBlock(BlockBehaviour.Properties.of()

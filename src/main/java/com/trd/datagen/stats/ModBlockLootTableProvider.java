@@ -87,10 +87,6 @@ public class ModBlockLootTableProvider extends net.minecraft.data.loot.BlockLoot
         registerOreWithMultipleDrops(ModBlocks.SULFUR_CLUSTER, ModItems.SULFUR, fortune);
 
         // --- ПІДСИСТЕМА ОСВІТЛЕННЯ ---
-        // Згаслий настінний факел дропає предмет згаслого факела
-        this.add(ModBlocks.UNLIT_WALL_TORCH.get(), this.createSingleItemTable(ModItems.UNLIT_TORCH.get()));
-        exceptions.add(ModBlocks.UNLIT_WALL_TORCH.get());
-
         // Світильники мають динамічний дроп (патрон + лампа з актуальним LampComponent) через getDrops()
         this.add(ModBlocks.CARBON_LAMP.get(), LootTable.lootTable());
         this.add(ModBlocks.TUNGSTEN_LAMP.get(), LootTable.lootTable());

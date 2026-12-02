@@ -29,6 +29,7 @@ import com.trd.api.energy.IEnergyConnector;
 import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
 import com.trd.block.basic.industrial.lighting.EmptySocketBlock;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
+import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.block.entity.industrial.energy.WireBlockEntity;
 import com.trd.capability.ModCapabilities;
 
@@ -93,14 +94,75 @@ public class WireBlock extends BaseEntityBlock {
     public BlockState updateShape(BlockState state, Direction facing, BlockState facingState,
             LevelAccessor level, BlockPos pos, BlockPos facingPos) {
         BooleanProperty property = getProperty(facing);
+        if (level instanceof Level realLevel) {
+            realLevel.invalidateCapabilities(facingPos);
+        }
         boolean canConnect = canVisuallyConnectTo(level, facingPos, facing.getOpposite(), facingState);
 
-        if (!level.isClientSide() && !state.getValue(property) && canConnect) {
-            EnergyNetworkManager.get((ServerLevel) level).addNode(facingPos);
-            EnergyNetworkManager.get((ServerLevel) level).addNode(pos);
+        if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            if (canConnect) {
+                manager.refreshNode(facingPos);
+                manager.refreshNode(pos);
+            } else if (state.getValue(property)) {
+                manager.refreshNode(facingPos);
+                manager.refreshNode(pos);
+            }
         }
 
         return state.setValue(property, canConnect);
+    }
+
+    @Override
+    protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
+        super.onPlace(state, level, pos, oldState, isMoving);
+        if (!level.isClientSide() && !oldState.is(state.getBlock()) && level instanceof ServerLevel serverLevel) {
+            level.invalidateCapabilities(pos);
+            BlockState updated = getConnectionState(level, pos);
+            if (!updated.equals(state)) {
+                level.setBlock(pos, updated, Block.UPDATE_ALL);
+            }
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            manager.refreshNode(pos);
+            for (Direction dir : Direction.values()) {
+                BlockPos neighborPos = pos.relative(dir);
+                if (canVisuallyConnectTo(level, neighborPos, dir.getOpposite(), level.getBlockState(neighborPos))) {
+                    manager.refreshNode(neighborPos);
+                }
+            }
+        }
+    }
+
+    @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
+        if (!state.is(newState.getBlock())) {
+            super.onRemove(state, level, pos, newState, isMoving);
+            if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+                level.invalidateCapabilities(pos);
+                EnergyNetworkManager.get(serverLevel).removeNode(pos);
+                level.updateNeighborsAt(pos, this);
+            }
+            return;
+        }
+        super.onRemove(state, level, pos, newState, isMoving);
+    }
+
+    @Override
+    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock, BlockPos fromPos, boolean isMoving) {
+        super.neighborChanged(state, level, pos, neighborBlock, fromPos, isMoving);
+        if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            level.invalidateCapabilities(pos);
+            level.invalidateCapabilities(fromPos);
+
+            BlockState updated = getConnectionState(level, pos);
+            if (!updated.equals(state)) {
+                level.setBlock(pos, updated, Block.UPDATE_ALL);
+            }
+
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            manager.refreshNode(fromPos);
+            manager.refreshNode(pos);
+        }
     }
 
     private BlockState getConnectionState(LevelAccessor level, BlockPos pos) {
@@ -162,9 +224,18 @@ public class WireBlock extends BaseEntityBlock {
             return sideFromNeighbor == mountFace.getOpposite();
         }
 
+        // 5.5 Linear T8 tube fixtures: connect to flush mounting backplate or outer end-cap face of either half
+        if (block instanceof LinearFixtureBlock) {
+            Direction mountFace = neighborState.getValue(LinearFixtureBlock.MOUNT_FACE);
+            Direction extDir = neighborState.getValue(LinearFixtureBlock.EXTEND_DIR);
+            boolean isMain = neighborState.getValue(LinearFixtureBlock.PART) == LinearFixtureBlock.FixturePart.MAIN;
+            Direction outerEnd = isMain ? extDir.getOpposite() : extDir;
+            return sideFromNeighbor == mountFace.getOpposite() || sideFromNeighbor == outerEnd;
+        }
+
         // 6. Generic energy receivers and block entities
         BlockEntity be = world.getBlockEntity(neighborPos);
-        if (be == null) {
+        if (be == null || be.isRemoved()) {
             return false;
         }
 

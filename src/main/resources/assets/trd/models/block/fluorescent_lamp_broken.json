@@ -1,7 +1,47 @@
 {
-    "parent": "trd:block/fluorescent_lamp",
-    "textures": {
-        "0": "trd:block/fluorescent_lamp_broken",
-        "particle": "trd:block/fluorescent_lamp_broken"
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/fluorescent_lamp_broken"
+  },
+  "children": {
+    "core": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/fluorescent_lamp_core.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/fluorescent_lamp_broken"
+      }
+    },
+    "tube": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/fluorescent_lamp_tube.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/fluorescent_lamp_broken"
+      }
     }
+  },
+  "item_render_order": [
+    "core",
+    "tube"
+  ],
+  "transform": {
+    "translation": [
+      0.0,
+      -0.118,
+      0.0
+    ],
+    "rotation": [
+      0,
+      0,
+      0
+    ],
+    "scale": 1.0
+  }
 }

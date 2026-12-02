@@ -1,7 +1,7 @@
 {
   "variants": {
     "": {
-      "model": "trd:block/unlit_torch"
+      "model": "minecraft:block/air"
     }
   }
 }

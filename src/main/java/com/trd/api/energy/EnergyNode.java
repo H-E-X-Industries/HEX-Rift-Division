@@ -40,9 +40,11 @@ public class EnergyNode {
         // Он будет проверен позже, когда чанк прогрузится и сеть тикнет.
         if (!level.isLoaded(pos)) return true;
 
+        if (level.getBlockState(pos).isAir()) return false;
+
         BlockEntity be = level.getBlockEntity(pos);
-        // Если чанк загружен, но TileEntity нет — значит блок сломали, удаляем узел.
-        if (be == null) return false;
+        // If the chunk is loaded and the BlockEntity is missing or already removed, drop the node.
+        if (be == null || be.isRemoved()) return false;
 
         return level.getCapability(ModCapabilities.ENERGY_PROVIDER, pos, null) != null ||
                 level.getCapability(ModCapabilities.ENERGY_RECEIVER, pos, null) != null ||

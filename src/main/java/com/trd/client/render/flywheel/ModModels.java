@@ -61,6 +61,16 @@ public class ModModels {
     public static final PartialModel FLOODLIGHT_DRUM     = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum"));
     public static final PartialModel FLOODLIGHT_DRUM_LIT = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_lit"));
 
+    // Linear T8 Tube Light Fixtures & Replaceable Tubes (BER)
+    public static final PartialModel SINGLE_TUBE_FIXTURE        = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/single_tube_fixture"));
+    public static final PartialModel DOUBLE_TUBE_FIXTURE        = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/double_tube_fixture"));
+    public static final PartialModel FLUORESCENT_TUBE_CAPS      = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_caps"));
+    public static final PartialModel FLUORESCENT_TUBE_GLASS     = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass"));
+    public static final PartialModel FLUORESCENT_TUBE_GLASS_LIT = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass_lit"));
+    public static final PartialModel LED_TUBE_CAPS              = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_caps"));
+    public static final PartialModel LED_TUBE_DIFFUSER          = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser"));
+    public static final PartialModel LED_TUBE_DIFFUSER_LIT      = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_lit"));
+
     static {
         String[] materials = {"iron", "duralumin", "steel", "titanium", "tungsten_carbide"};
         int[] gearSizes = {1, 2, 3};

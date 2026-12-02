@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 
 /**
  * Early incandescent carbon filament lamp fixture.
- * Light level: 8.
+ * Base light level: 14 (extended air light radius: 3 blocks at level 14).
  * Power consumption: 12 energy units/tick.
  * Durability wear: 0.04f per random tick (fast degradation).
  */
@@ -32,7 +32,17 @@ public class CarbonLampBlock extends ElectricLampBlock {
     public CarbonLampBlock(Properties properties,
                            Supplier<? extends Item> lampItemSupplier,
                            Supplier<? extends Block> socketBlockSupplier) {
-        super(properties, 8, lampItemSupplier, socketBlockSupplier);
+        super(properties, 14, lampItemSupplier, socketBlockSupplier);
+    }
+
+    @Override
+    public int getExtendedLightRadius() {
+        return 3;
+    }
+
+    @Override
+    public int getExtendedLightLevel() {
+        return 14;
     }
 
     @Override

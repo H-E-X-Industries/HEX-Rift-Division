@@ -127,13 +127,6 @@ public class ModCreativeTabs {
                         output.accept(ModBlocks.WIRE_FENCE.get());
                         output.accept(ModBlocks.WIRE_FENCE_ALT.get());
                         output.accept(ModBlocks.ROUND_LAMP.get());
-                        output.accept(ModBlocks.EMPTY_SOCKET.get());
-                        output.accept(ModItems.CARBON_LAMP.get());
-                        output.accept(ModItems.TUNGSTEN_LAMP.get());
-                        output.accept(ModItems.FLUORESCENT_LAMP.get());
-                        output.accept(ModItems.LED_LAMP.get());
-                        output.accept(ModBlocks.FLOODLIGHT.get());
-                        output.accept(ModItems.UNLIT_TORCH.get());
 
                         output.accept(ModBlocks.STEEL_DOOR.get());
                         output.accept(ModBlocks.SEQUOIA_DOOR.get());
@@ -243,16 +236,19 @@ public class ModCreativeTabs {
                         output.accept(ModBlocks.CENTRIFUGE_CONUS.get());
                         output.accept(ModBlocks.CENTRIFUGE_CYLINDER.get());
 
-                        //ЖИДКОСТИ
-                        // Lighting
+                        // Lighting (E27 ceramic socket -> 4 E27 bulbs -> T8 linear fixtures -> T8 tubes)
                         output.accept(ModBlocks.EMPTY_SOCKET.get());
                         output.accept(ModItems.CARBON_LAMP.get());
                         output.accept(ModItems.TUNGSTEN_LAMP.get());
                         output.accept(ModItems.FLUORESCENT_LAMP.get());
                         output.accept(ModItems.LED_LAMP.get());
+                        output.accept(ModBlocks.SINGLE_TUBE_FIXTURE.get());
+                        output.accept(ModBlocks.DOUBLE_TUBE_FIXTURE.get());
+                        output.accept(ModItems.FLUORESCENT_TUBE.get());
+                        output.accept(ModItems.LED_TUBE.get());
                         output.accept(ModBlocks.FLOODLIGHT.get());
-                        output.accept(ModItems.UNLIT_TORCH.get());
-                        
+
+                        //ЖИДКОСТИ
                         output.accept(ModBlocks.CORRUPTED_BARREL.get());
                         output.accept(ModBlocks.LEAKING_BARREL.get());
                         output.accept(ModBlocks.IRON_BARREL.get());

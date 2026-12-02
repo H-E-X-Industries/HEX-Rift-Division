@@ -120,16 +120,25 @@ public class ModItems {
             ITEMS.register("led_lamp", () -> new com.trd.item.industrial.lighting.LampItem(
                     com.trd.block.basic.ModBlocks.LED_LAMP.get(), new Item.Properties().stacksTo(16)));
 
+    public static final DeferredItem<net.minecraft.world.item.BlockItem> SINGLE_TUBE_FIXTURE =
+            ITEMS.register("single_tube_fixture", () -> new net.minecraft.world.item.BlockItem(
+                    com.trd.block.basic.ModBlocks.SINGLE_TUBE_FIXTURE.get(), new Item.Properties()));
+
+    public static final DeferredItem<net.minecraft.world.item.BlockItem> DOUBLE_TUBE_FIXTURE =
+            ITEMS.register("double_tube_fixture", () -> new net.minecraft.world.item.BlockItem(
+                    com.trd.block.basic.ModBlocks.DOUBLE_TUBE_FIXTURE.get(), new Item.Properties()));
+
+    public static final DeferredItem<com.trd.item.industrial.lighting.LinearTubeItem> FLUORESCENT_TUBE =
+            ITEMS.register("fluorescent_tube", () -> new com.trd.item.industrial.lighting.LinearTubeItem(
+                    com.trd.block.basic.industrial.lighting.LinearTubeType.FLUORESCENT, new Item.Properties().stacksTo(16)));
+
+    public static final DeferredItem<com.trd.item.industrial.lighting.LinearTubeItem> LED_TUBE =
+            ITEMS.register("led_tube", () -> new com.trd.item.industrial.lighting.LinearTubeItem(
+                    com.trd.block.basic.industrial.lighting.LinearTubeType.LED, new Item.Properties().stacksTo(16)));
+
     public static final DeferredItem<net.minecraft.world.item.BlockItem> FLOODLIGHT =
             ITEMS.register("floodlight", () -> new net.minecraft.world.item.BlockItem(
                     com.trd.block.basic.ModBlocks.FLOODLIGHT.get(), new Item.Properties()));
-
-    public static final DeferredItem<net.minecraft.world.item.StandingAndWallBlockItem> UNLIT_TORCH =
-            ITEMS.register("unlit_torch", () -> new net.minecraft.world.item.StandingAndWallBlockItem(
-                    com.trd.block.basic.ModBlocks.UNLIT_TORCH.get(),
-                    com.trd.block.basic.ModBlocks.UNLIT_WALL_TORCH.get(),
-                    new Item.Properties(),
-                    net.minecraft.core.Direction.DOWN));
 
     public static final DeferredItem<Item> SCREWDRIVER = ITEMS.register("screwdriver", () -> new com.trd.item.tools.ScrewdriverItem(new Item.Properties().stacksTo(1)));
 

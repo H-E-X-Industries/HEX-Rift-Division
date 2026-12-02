@@ -69,9 +69,20 @@ public class PaintableWireBlockEntity extends WireBlockEntity implements IPainta
         return ClientboundBlockEntityDataPacket.create(this);
     }
 
-    public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket pkt) {
+    @Override
+    public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket pkt, net.minecraft.core.HolderLookup.Provider lookupProvider) {
         CompoundTag tag = pkt.getTag();
-        if (tag != null) this.loadAdditional(tag, null);
+        if (tag != null) {
+            this.loadAdditional(tag, lookupProvider);
+        }
+        if (this.level != null && this.level.isClientSide) {
+            this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+        }
+    }
+
+    @Override
+    public void handleUpdateTag(CompoundTag tag, net.minecraft.core.HolderLookup.Provider lookupProvider) {
+        this.loadAdditional(tag, lookupProvider);
         if (this.level != null && this.level.isClientSide) {
             this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
         }

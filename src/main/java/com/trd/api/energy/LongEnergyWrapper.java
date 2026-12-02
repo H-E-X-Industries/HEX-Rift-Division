@@ -39,7 +39,7 @@ public class LongEnergyWrapper implements IEnergyStorage {
     // --- Forge Energy IEnergyStorage ---
     @Override
     public int receiveEnergy(int maxReceive, boolean simulate) {
-        if (!(handler instanceof IEnergyReceiver receiver) || !receiver.canReceive()) {
+        if (maxReceive <= 0 || !(handler instanceof IEnergyReceiver receiver) || !receiver.canReceive()) {
             return 0;
         }
 
@@ -49,8 +49,9 @@ public class LongEnergyWrapper implements IEnergyStorage {
         if (mode == BitMode.LOW) {
             // LOW режим: работаем с младшими битами
             long toReceive = Math.min(maxReceive, maxEnergy - currentEnergy);
+            if (toReceive <= 0) return 0;
             long received = receiver.receiveEnergy(toReceive, simulate);
-            return (int) Math.min(received, Integer.MAX_VALUE);
+            return (int) Math.max(0L, Math.min(received, Integer.MAX_VALUE));
 
         } else {
             // HIGH режим: работаем со старшими битами
@@ -73,7 +74,7 @@ public class LongEnergyWrapper implements IEnergyStorage {
 
     @Override
     public int extractEnergy(int maxExtract, boolean simulate) {
-        if (!(handler instanceof IEnergyProvider provider) || !provider.canExtract()) {
+        if (maxExtract <= 0 || !(handler instanceof IEnergyProvider provider) || !provider.canExtract()) {
             return 0;
         }
 
@@ -82,8 +83,9 @@ public class LongEnergyWrapper implements IEnergyStorage {
         if (mode == BitMode.LOW) {
             // LOW режим: работаем с младшими битами
             long toExtract = Math.min(maxExtract, currentEnergy);
+            if (toExtract <= 0) return 0;
             long extracted = provider.extractEnergy(toExtract, simulate);
-            return (int) Math.min(extracted, Integer.MAX_VALUE);
+            return (int) Math.max(0L, Math.min(extracted, Integer.MAX_VALUE));
 
         } else {
             // HIGH режим: работаем со старшими битами

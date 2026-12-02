@@ -1,0 +1,12 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/double_tube_fixture.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "fixture_tex": "trd:block/double_tube_fixture",
+    "particle": "trd:block/double_tube_fixture"
+  }
+}
