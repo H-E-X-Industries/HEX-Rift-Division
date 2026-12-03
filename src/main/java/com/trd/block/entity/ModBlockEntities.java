@@ -1,6 +1,10 @@
 package com.trd.block.entity;
 
 import com.trd.block.basic.ModBlocks;
+import com.trd.block.entity.nature.climate.AtmosphericScannerBlockEntity;
+import com.trd.block.entity.nature.climate.ElectricThermometerBlockEntity;
+import com.trd.block.entity.nature.climate.InsulationControllerBlockEntity;
+import com.trd.block.entity.nature.climate.MercuryThermometerBlockEntity;
 import com.trd.block.entity.industrial.rotation.MillstoneBlockEntity;
 import com.trd.main.MainRegistry;
 import net.minecraft.core.registries.Registries;
@@ -33,6 +37,11 @@ public class ModBlockEntities {
             BLOCK_ENTITIES.register("valve_be", () -> net.minecraft.world.level.block.entity.BlockEntityType.Builder.of(com.trd.block.entity.industrial.fluids.ValveBlockEntity::new, com.trd.block.basic.ModBlocks.VALVE.get()).build(null));
     public static final java.util.function.Supplier<net.minecraft.world.level.block.entity.BlockEntityType<com.trd.block.entity.industrial.fluids.LowPressureSteamCondenserBlockEntity>> LOW_PRESSURE_STEAM_CONDENSER_BE = BLOCK_ENTITIES.register("low_pressure_steam_condenser_be", () -> net.minecraft.world.level.block.entity.BlockEntityType.Builder.of(com.trd.block.entity.industrial.fluids.LowPressureSteamCondenserBlockEntity::new, com.trd.block.basic.ModBlocks.LOW_PRESSURE_STEAM_CONDENSER.get()).build(null));
     public static final java.util.function.Supplier<net.minecraft.world.level.block.entity.BlockEntityType<com.trd.block.entity.industrial.fluids.WaterPumpBlockEntity>> WATER_PUMP_BE = BLOCK_ENTITIES.register("water_pump_be", () -> net.minecraft.world.level.block.entity.BlockEntityType.Builder.of(com.trd.block.entity.industrial.fluids.WaterPumpBlockEntity::new, com.trd.block.basic.ModBlocks.WATER_PUMP.get()).build(null));
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.drilling.MudCrossBlockEntity>> MUD_CROSS_BE = BLOCK_ENTITIES.register("mud_cross_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.drilling.MudCrossBlockEntity::new, ModBlocks.MUD_CROSS.get()).build(null));
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity>> ROTARY_TABLE_BE = BLOCK_ENTITIES.register("rotary_table_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity::new, ModBlocks.ROTARY_TABLE.get()).build(null));
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity>> PIPE_DRUM_BE = BLOCK_ENTITIES.register("pipe_drum_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity::new, ModBlocks.PIPE_DRUM.get()).build(null));
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity>> DRILL_PIPE_BE = BLOCK_ENTITIES.register("drill_pipe_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity::new, ModBlocks.DRILL_PIPE.get()).build(null));
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.drilling.DerrickCollisionBlockEntity>> DERRICK_COLLISION_BE = BLOCK_ENTITIES.register("derrick_collision_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.drilling.DerrickCollisionBlockEntity::new, ModBlocks.DERRICK_COLLISION.get()).build(null));
     public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.heaters.HeaterBlockEntity>> HEATER_BE = BLOCK_ENTITIES.register("heater_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.heaters.HeaterBlockEntity::new, ModBlocks.HEATER.get()).build(null));
     public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.boiler.BoilerBlockEntity>> BOILER_BE = BLOCK_ENTITIES.register("boiler_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.boiler.BoilerBlockEntity::new, ModBlocks.BOILER.get()).build(null));
     public static final java.util.function.Supplier<BlockEntityType<com.trd.multiblock.industrial.steam_engine.SteamEngineBlockEntity>> STEAM_ENGINE_BE = BLOCK_ENTITIES.register("steam_engine_be", () -> BlockEntityType.Builder.of(com.trd.multiblock.industrial.steam_engine.SteamEngineBlockEntity::new, ModBlocks.STEAM_ENGINE.get()).build(null));
@@ -59,20 +68,20 @@ public class ModBlockEntities {
                     com.trd.block.basic.ModBlocks.FUEL_TANK_SMALL.get()
             ).build(null));
 
-    public static final java.util.function.Supplier<net.minecraft.world.level.block.entity.BlockEntityType<com.trd.block.entity.conglomerate.ConglomerateBlockEntity>> CONGLOMERATE =
+    public static final java.util.function.Supplier<net.minecraft.world.level.block.entity.BlockEntityType<com.trd.block.entity.nature.conglomerate.ConglomerateBlockEntity>> CONGLOMERATE =
             BLOCK_ENTITIES.register("conglomerate", () -> net.minecraft.world.level.block.entity.BlockEntityType.Builder.of(
-                    com.trd.block.entity.conglomerate.ConglomerateBlockEntity::new,
+                    com.trd.block.entity.nature.conglomerate.ConglomerateBlockEntity::new,
                     com.trd.block.basic.ModBlocks.CONGLOMERATE.get()
             ).build(null));
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.hive.DepthWormNestBlockEntity>> DEPTH_WORM_NEST =
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.nature.hive.DepthWormNestBlockEntity>> DEPTH_WORM_NEST =
             BLOCK_ENTITIES.register("depth_worm_nest",
-                    () -> BlockEntityType.Builder.of(com.trd.block.entity.hive.DepthWormNestBlockEntity::new,
+                    () -> BlockEntityType.Builder.of(com.trd.block.entity.nature.hive.DepthWormNestBlockEntity::new,
                             ModBlocks.DEPTH_WORM_NEST.get()).build(null));
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.hive.HiveSoilBlockEntity>> HIVE_SOIL =
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.nature.hive.HiveSoilBlockEntity>> HIVE_SOIL =
             BLOCK_ENTITIES.register("hive_soil", () ->
-                    BlockEntityType.Builder.of(com.trd.block.entity.hive.HiveSoilBlockEntity::new, ModBlocks.HIVE_SOIL.get())
+                    BlockEntityType.Builder.of(com.trd.block.entity.nature.hive.HiveSoilBlockEntity::new, ModBlocks.HIVE_SOIL.get())
                             .build(null)
             );
 
@@ -167,6 +176,12 @@ public class ModBlockEntities {
                     ModBlocks.CASTING_POT.get()
             ).build(null));
 
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.casting.SmallSmelterBlockEntity>> SMALL_SMELTER_BE =
+            BLOCK_ENTITIES.register("small_smelter", () -> BlockEntityType.Builder.of(
+                    com.trd.block.entity.industrial.casting.SmallSmelterBlockEntity::new,
+                    ModBlocks.SMALL_SMELTER.get()
+            ).build(null));
+
     public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.casting.CastingDescentBlockEntity>> CASTING_DESCENT =
             BLOCK_ENTITIES.register("casting_descent", () -> BlockEntityType.Builder.of(
                     com.trd.block.entity.industrial.casting.CastingDescentBlockEntity::new,
@@ -256,29 +271,39 @@ public class ModBlockEntities {
     // РЕДСТОУН-РАДИО
     // ═══════════════════════════════════════════════════════
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.redstone.RedstoneRadioTransmitterBlockEntity>> REDSTONE_RADIO_TRANSMITTER_BE =
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.redstone.RedstoneRadioTransmitterBlockEntity>> REDSTONE_RADIO_TRANSMITTER_BE =
             BLOCK_ENTITIES.register("redstone_radio_transmitter", () -> BlockEntityType.Builder.of(
-                    com.trd.block.entity.redstone.RedstoneRadioTransmitterBlockEntity::new,
+                    com.trd.block.entity.industrial.redstone.RedstoneRadioTransmitterBlockEntity::new,
                     ModBlocks.REDSTONE_RADIO_TRANSMITTER.get()).build(null));
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.redstone.RedstoneRadioReceiverBlockEntity>> REDSTONE_RADIO_RECEIVER_BE =
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.redstone.RedstoneRadioReceiverBlockEntity>> REDSTONE_RADIO_RECEIVER_BE =
             BLOCK_ENTITIES.register("redstone_radio_receiver", () -> BlockEntityType.Builder.of(
-                    com.trd.block.entity.redstone.RedstoneRadioReceiverBlockEntity::new,
+                    com.trd.block.entity.industrial.redstone.RedstoneRadioReceiverBlockEntity::new,
                     ModBlocks.REDSTONE_RADIO_RECEIVER.get()).build(null));
 
     // ═══════════════════════════════════════════════════════
     // КЛИМАТИЧЕСКАЯ СИСТЕМА
     // ═══════════════════════════════════════════════════════
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.climate.block.entity.InsulationControllerBlockEntity>> INSULATION_CONTROLLER_BE =
+    public static final java.util.function.Supplier<BlockEntityType<InsulationControllerBlockEntity>> INSULATION_CONTROLLER_BE =
             BLOCK_ENTITIES.register("insulation_controller", () -> BlockEntityType.Builder.of(
-                    com.trd.climate.block.entity.InsulationControllerBlockEntity::new,
+                    InsulationControllerBlockEntity::new,
                     ModBlocks.INSULATION_CONTROLLER.get()).build(null));
 
-    public static final java.util.function.Supplier<BlockEntityType<com.trd.climate.block.entity.AtmosphericScannerBlockEntity>> ATMOSPHERIC_SCANNER_BE =
+    public static final java.util.function.Supplier<BlockEntityType<AtmosphericScannerBlockEntity>> ATMOSPHERIC_SCANNER_BE =
             BLOCK_ENTITIES.register("atmospheric_scanner", () -> BlockEntityType.Builder.of(
-                    com.trd.climate.block.entity.AtmosphericScannerBlockEntity::new,
+                    AtmosphericScannerBlockEntity::new,
                     ModBlocks.ATMOSPHERIC_SCANNER.get()).build(null));
+
+    public static final java.util.function.Supplier<BlockEntityType<MercuryThermometerBlockEntity>> THERMOMETER_MERC_BE =
+            BLOCK_ENTITIES.register("thermometer_merc_be", () -> BlockEntityType.Builder.of(
+                    MercuryThermometerBlockEntity::new,
+                    ModBlocks.THERMOMETER_MERC.get()).build(null));
+
+    public static final java.util.function.Supplier<BlockEntityType<ElectricThermometerBlockEntity>> ELECTRIC_THERMOMETER_BE =
+            BLOCK_ENTITIES.register("electric_thermometer_be", () -> BlockEntityType.Builder.of(
+                    ElectricThermometerBlockEntity::new,
+                    ModBlocks.ELECTRIC_THERMOMETER_BLOCK.get()).build(null));
 
     // ═══════════════════════════════════════════════════════
     // СИСТЕМА ОСВІТЛЕННЯ (LIGHTING SYSTEM)

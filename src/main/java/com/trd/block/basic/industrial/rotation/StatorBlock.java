@@ -1,8 +1,8 @@
 package com.trd.block.basic.industrial.rotation;
 
 import com.mojang.serialization.MapCodec;
-import com.trd.api.energy.EnergyNetworkManager;
-import com.trd.api.rotation.KineticNetworkManager;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.rotation.StatorBlockEntity;
@@ -60,7 +60,7 @@ public class StatorBlock extends BaseEntityBlock implements IMultiblockControlle
     public static final DirectionProperty FACING = BlockStateProperties.FACING;
     public static final EnumProperty<Direction.Axis> AXIS = BlockStateProperties.AXIS;
 
-    private static MultiblockStructureHelper helper;
+    private static volatile MultiblockStructureHelper helper;
 
     public StatorBlock(Properties properties) {
         super(properties);
@@ -345,6 +345,6 @@ public class StatorBlock extends BaseEntityBlock implements IMultiblockControlle
     public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         super.appendHoverText(stack, context, tooltip, flag);
         tooltip.add(Component.literal("Максимальная скорость: ∞").withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.translatable("tooltip.trd.machine.stator.desc").withStyle(ChatFormatting.DARK_GRAY));
+        // Описание (tooltip.trd.machine.stator.desc) открывается через MachineTooltipRegistry по Shift
     }
 }

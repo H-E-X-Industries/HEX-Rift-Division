@@ -26,7 +26,6 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
-import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvider {
@@ -84,6 +83,24 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
     private void tickExtractor(Direction facing) {
         Direction back = facing.getOpposite();
 
+        // 0. Чередование: если к стальному хранилищу сзади подключено РОВНО 2 извлекателя —
+        // они работают по очереди: один вынул 3, потом второй вынул 3.
+        // При другом количестве (1 или 3+) — стандартное поведение.
+        if (level.getBlockEntity(worldPosition.relative(back))
+                instanceof com.trd.multiblock.industrial.steel_storage.SteelStorageBlockEntity storage) {
+            java.util.List<BlockPos> extractors = storage.getConnectedExtractors();
+            if (extractors.size() == 2) {
+                int myIndex = extractors.indexOf(worldPosition);
+                if (myIndex >= 0) {
+                    if (!storage.isExtractorTurn(myIndex)) {
+                        return; // не наш ход — пропускаем тик целиком (забор и пуш на конвейер)
+                    }
+                    // Наш ход — эстафета передаётся сразу, дальше обычная логика
+                    storage.advanceExtractorTurn();
+                }
+            }
+        }
+
         // 1. Забираем из станка сзади — до 3 из ОДНОГО слота за раз
         IItemHandler machine = findMachine(back);
         if (machine != null) {
@@ -104,7 +121,7 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
         // 2. Передаём на конвейер спереди — до 3 за раз
         BlockPos frontPos = worldPosition.relative(facing);
         if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-            com.trd.api.conveyor.ConveyorNetwork net = com.trd.api.conveyor.ConveyorNetworkManager.get(serverLevel).getNetworkFor(frontPos);
+            com.trd.api.industiral.conveyor.ConveyorNetwork net = com.trd.api.industiral.conveyor.ConveyorNetworkManager.get(serverLevel).getNetworkFor(frontPos);
             if (net != null) {
                 double index = net.getPath().indexOf(frontPos);
                 if (index >= 0) {

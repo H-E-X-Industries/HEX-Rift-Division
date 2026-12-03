@@ -5,7 +5,7 @@ import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.weapons.MissileAmmoContainer;
 import com.trd.block.entity.weapons.MissileTurretBlockEntity;
 import com.trd.menu.turrets.TromboneMenu;
-import com.trd.api.energy.EnergyNetworkManager;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
 import com.trd.multiblock.system.IMultiblockController;
 import com.trd.multiblock.system.MultiblockStructureHelper;
 import com.trd.multiblock.system.PartRole;
@@ -44,7 +44,7 @@ public class MissileTurretBlock extends BaseEntityBlock implements IMultiblockCo
 
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
 
-    private static MultiblockStructureHelper helper;
+    private static volatile MultiblockStructureHelper helper;
 
     public MissileTurretBlock(Properties properties) {
         super(properties);

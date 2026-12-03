@@ -1,8 +1,12 @@
 package com.trd.item;
 
+import com.trd.api.tooltip.MachineTooltipHandler;
 import com.trd.entity.weapons.grenades.GrenadeIfType;
 import com.trd.entity.weapons.grenades.GrenadeType;
 import com.trd.entity.ModEntities;
+import com.trd.event.industrial.LiquidMetalItem;
+import com.trd.event.industrial.SlagItem;
+import com.trd.item.industrial.fluids.InfiniteFluidBarrelItem;
 import com.trd.main.MainRegistry;
 import net.minecraft.world.item.Item;
 import net.neoforged.bus.api.IEventBus;
@@ -84,12 +88,18 @@ public class ModItems {
     public static final DeferredItem<Item> QUICKLIME = ITEMS.register("quicklime",
             () -> new Item(new Item.Properties()));
 
-    public static final DeferredItem<Item> CREATIVE_BATTERY = ITEMS.register("battery_creative", () -> new com.trd.item.industrial.energy.ItemCreativeBattery(new Item.Properties()));
-    public static final DeferredItem<Item> BATTERY = ITEMS.register("battery", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties(), 5000, 100, 100));
-    public static final DeferredItem<Item> BATTERY_ADVANCED = ITEMS.register("battery_advanced", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties(), 20000, 500, 500));
-    public static final DeferredItem<Item> BATTERY_LITHIUM = ITEMS.register("battery_lithium", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties(), 250000, 1000, 1000));
-    public static final DeferredItem<Item> BATTERY_TRIXITE = ITEMS.register("battery_trixite", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties(), 5000000, 40000, 200000));
+    // Переносные аккумуляторы хранят энергию в компонентах стека — стакуются только по 1
+    public static final DeferredItem<Item> CREATIVE_BATTERY = ITEMS.register("battery_creative", () -> new com.trd.item.industrial.energy.ItemCreativeBattery(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> BATTERY = ITEMS.register("battery", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties().stacksTo(1), 5000, 100, 100));
+    public static final DeferredItem<Item> BATTERY_ADVANCED = ITEMS.register("battery_advanced", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties().stacksTo(1), 20000, 500, 500));
+    public static final DeferredItem<Item> BATTERY_LITHIUM = ITEMS.register("battery_lithium", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties().stacksTo(1), 250000, 1000, 1000));
+    public static final DeferredItem<Item> BATTERY_TRIXITE = ITEMS.register("battery_trixite", () -> new com.trd.item.industrial.energy.ModBatteryItem(new Item.Properties().stacksTo(1), 5000000, 40000, 200000));
     public static final DeferredItem<Item> ENERGY_CELL = ITEMS.register("energy_cell_basic", () -> new com.trd.item.industrial.energy.EnergyCellItem(new Item.Properties().stacksTo(1), 1000000, 5000, 5000));
+
+    // Термометры: ртутный показывает столб ртути на левом HUD, электронный — цифровое значение температуры
+    public static final DeferredItem<Item> MERCURY_THERMOMETER = ITEMS.register("mercury_thermometer", () -> new com.trd.item.climate.MercuryThermometerItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> ELECTRIC_THERMOMETER = ITEMS.register("electric_thermometer", () -> new com.trd.item.climate.ElectricThermometerItem(new Item.Properties().stacksTo(1), 10000, 100, 100));
+
     public static final DeferredItem<Item> WIRE_COIL = ITEMS.register("wire_coil", () -> new com.trd.item.industrial.energy.WireCoilItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> PRESS_CARRIAGE = ITEMS.register("press_carriage", () -> new Item(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> WIRE_CARRIAGE = ITEMS.register("wire_carriage", () -> new Item(new Item.Properties().stacksTo(1)));
@@ -140,16 +150,17 @@ public class ModItems {
             ITEMS.register("floodlight", () -> new net.minecraft.world.item.BlockItem(
                     com.trd.block.basic.ModBlocks.FLOODLIGHT.get(), new Item.Properties()));
 
-    public static final DeferredItem<Item> SCREWDRIVER = ITEMS.register("screwdriver", () -> new com.trd.item.tools.ScrewdriverItem(new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<Item> SCREWDRIVER = ITEMS.register("screwdriver", () -> new com.trd.item.industrial.tools.ScrewdriverItem(new Item.Properties().stacksTo(1)));
 
     // New items
     public static final DeferredItem<Item> CINNABAR = ITEMS.register("cinnabar", () -> new Item(new Item.Properties()));
     public static final DeferredItem<Item> FLUORITE = ITEMS.register("fluorite", () -> new Item(new Item.Properties()));
     public static final DeferredItem<Item> CONGLOMERATE_POWDER = ITEMS.register("conglomerate_powder", () -> new Item(new Item.Properties()));
     
-    public static final DeferredItem<Item> CONGLOMERATE_CHUNK = ITEMS.register("conglomerate_chunk", () -> new com.trd.item.conglomerates.ConglomerateItem(new Item.Properties()));
-    public static final DeferredItem<Item> FRACTION_CHUNK = ITEMS.register("ore_fraction", () -> new com.trd.item.conglomerates.FractionChunkItem(new Item.Properties()));
-    public static final DeferredItem<Item> METAL_PIECE = ITEMS.register("metal_piece", () -> new com.trd.item.conglomerates.MetalPieceItem(new Item.Properties()));
+    public static final DeferredItem<Item> CONGLOMERATE_CHUNK = ITEMS.register("conglomerate_chunk", () -> new com.trd.item.nature.conglomerates.ConglomerateItem(new Item.Properties()));
+    public static final DeferredItem<Item> OIL_ROCK_CHUNK = ITEMS.register("oil_rock_chunk", () -> new com.trd.item.nature.oil.OilRockChunkItem(new Item.Properties()));
+    public static final DeferredItem<Item> FRACTION_CHUNK = ITEMS.register("ore_fraction", () -> new com.trd.item.nature.conglomerates.FractionChunkItem(new Item.Properties()));
+    public static final DeferredItem<Item> METAL_PIECE = ITEMS.register("metal_piece", () -> new com.trd.item.nature.conglomerates.MetalPieceItem(new Item.Properties()));
 
     // Fluid Containers
     public static final DeferredItem<Item> PIPETTE = ITEMS.register("pipette",
@@ -164,15 +175,15 @@ public class ModItems {
             () -> new Item(new Item.Properties()));
 
     public static final net.neoforged.neoforge.registries.DeferredItem<net.minecraft.world.item.Item> FLUID_IDENTIFIER = ITEMS.register("fluid_identifier", () -> new com.trd.item.industrial.fluids.FluidIdentifierItem(new net.minecraft.world.item.Item.Properties().stacksTo(1)));
-    public static final net.neoforged.neoforge.registries.DeferredItem<net.minecraft.world.item.Item> INFINITE_FLUID_BARREL = ITEMS.register("infinite_fluid_barrel", () -> new com.trd.item.tools.InfiniteFluidBarrelItem(new net.minecraft.world.item.Item.Properties().stacksTo(1)));
+    public static final net.neoforged.neoforge.registries.DeferredItem<net.minecraft.world.item.Item> INFINITE_FLUID_BARREL = ITEMS.register("infinite_fluid_barrel", () -> new InfiniteFluidBarrelItem(new net.minecraft.world.item.Item.Properties().stacksTo(1)));
     public static final net.neoforged.neoforge.registries.DeferredItem<net.minecraft.world.item.Item> FLUID_TANK_IRON = ITEMS.register("fluid_tank_iron", () -> new com.trd.item.industrial.fluids.FluidContainerItem(new net.minecraft.world.item.Item.Properties().stacksTo(16), 1000, 80, 1050));
     // Metallurgy & Casting
     public static final DeferredItem<Item> SLAG = ITEMS.register("slag",
-            () -> new com.trd.event.SlagItem(new Item.Properties()));
+            () -> new SlagItem(new Item.Properties()));
     public static final DeferredItem<Item> POKER = ITEMS.register("poker",
-            () -> new com.trd.item.tools.PokerItem(new Item.Properties().durability(250)));
+            () -> new com.trd.item.industrial.tools.PokerItem(new Item.Properties().durability(250)));
     public static final DeferredItem<Item> LIQUID_METAL = ITEMS.register("liquid_metal",
-            () -> new com.trd.event.LiquidMetalItem(new Item.Properties()));
+            () -> new LiquidMetalItem(new Item.Properties()));
 
     public static final DeferredItem<Item> CAST_PICKAXE_IRON_BASE = ITEMS.register("cast_pickaxe_iron_base",
             () -> new Item(new Item.Properties()));
@@ -202,39 +213,39 @@ public class ModItems {
             () -> new com.trd.multiblock.system.MultiblockBlockItem(ModBlocks.VISHELASHIVATEL.get(), new Item.Properties()));
 
     public static final DeferredItem<Item> BLADE = ITEMS.register("blade",
-            () -> new com.trd.item.tools.BladeItem(new Item.Properties().stacksTo(1)));
+            () -> new com.trd.item.industrial.tools.BladeItem(new Item.Properties().stacksTo(1)));
 
     // Cast Pickaxes
     public static final DeferredItem<Item> CAST_PICKAXE_IRON = ITEMS.register("cast_pickaxe_iron",
-            () -> new com.trd.item.tools.cast_pickaxes.materials.CastPickaxeIronItem(new Item.Properties().stacksTo(1)));
+            () -> new com.trd.item.industrial.tools.cast_pickaxes.materials.CastPickaxeIronItem(new Item.Properties().stacksTo(1)));
     public static final DeferredItem<Item> CAST_PICKAXE_STEEL = ITEMS.register("cast_pickaxe_steel",
-            () -> new com.trd.item.tools.cast_pickaxes.materials.CastPickaxeSteelItem(new Item.Properties().stacksTo(1)));
+            () -> new com.trd.item.industrial.tools.cast_pickaxes.materials.CastPickaxeSteelItem(new Item.Properties().stacksTo(1)));
 
     // Rotation / Kinetic Items
     public static final DeferredItem<Item> BELT = ITEMS.register("belt",
             () -> new com.trd.item.industrial.rotation.BeltItem(new Item.Properties()));
     public static final DeferredItem<Item> PULLEY = ITEMS.register("pulley",
             () -> new com.trd.item.industrial.rotation.PulleyItem(new Item.Properties(), 1, 12,
-                    com.trd.api.rotation.ShaftMaterial.IRON,
-                    com.trd.api.rotation.ShaftDiameter.LIGHT,
-                    com.trd.api.rotation.ShaftDiameter.MEDIUM));
+                    com.trd.api.industiral.rotation.ShaftMaterial.IRON,
+                    com.trd.api.industiral.rotation.ShaftDiameter.LIGHT,
+                    com.trd.api.industiral.rotation.ShaftDiameter.MEDIUM));
 
     public static final DeferredItem<Item> BEVEL_GEAR = ITEMS.register("bevel_gear",
-            () -> new com.trd.item.industrial.rotation.BevelGearItem(new Item.Properties(), com.trd.api.rotation.ShaftMaterial.STEEL));
+            () -> new com.trd.item.industrial.rotation.BevelGearItem(new Item.Properties(), com.trd.api.industiral.rotation.ShaftMaterial.STEEL));
 
     public static final DeferredItem<Item> GEAR1_STEEL = ITEMS.register("steel_gear_small",
-            () -> new com.trd.item.industrial.rotation.GearItem(new Item.Properties(), 1, com.trd.api.rotation.ShaftMaterial.STEEL));
+            () -> new com.trd.item.industrial.rotation.GearItem(new Item.Properties(), 1, com.trd.api.industiral.rotation.ShaftMaterial.STEEL));
 
     public static final DeferredItem<Item> GEAR2_STEEL = ITEMS.register("steel_gear_medium",
-            () -> new com.trd.item.industrial.rotation.GearItem(new Item.Properties(), 2, com.trd.api.rotation.ShaftMaterial.STEEL));
+            () -> new com.trd.item.industrial.rotation.GearItem(new Item.Properties(), 2, com.trd.api.industiral.rotation.ShaftMaterial.STEEL));
 
     public static final DeferredItem<Item> COPPER_COIL = ITEMS.register("copper_coil",
             () -> new com.trd.item.industrial.energy.StatorCoilItem(new Item.Properties().stacksTo(64), "copper", 1, 500, 20, 3.0f));
 
     public static final DeferredItem<Item> FLYWHEEL_LIGHT = ITEMS.register("flywheel_light",
             () -> new com.trd.item.industrial.rotation.FlywheelItem(new Item.Properties(),
-                    com.trd.api.rotation.ShaftDiameter.LIGHT,
-                    com.trd.api.rotation.ShaftDiameter.MEDIUM));
+                    com.trd.api.industiral.rotation.ShaftDiameter.LIGHT,
+                    com.trd.api.industiral.rotation.ShaftDiameter.MEDIUM));
 
     public static final DeferredItem<Item> COPPER_ROTOR = ITEMS.register("copper_rotor",
             () -> new com.trd.item.industrial.rotation.RotorItem(new Item.Properties()));
@@ -260,7 +271,7 @@ public class ModItems {
             () -> new Item(new Item.Properties()));
 
     public static final DeferredItem<Item> BEAM_PLACER = ITEMS.register("beam_placer",
-            () -> new com.trd.item.tools.BeamPlacerItem(new Item.Properties().stacksTo(1)));
+            () -> new com.trd.item.industrial.tools.BeamPlacerItem(new Item.Properties().stacksTo(1)));
 
     // =======================================================
     // ВЗРЫВЧАТКА
@@ -487,6 +498,56 @@ public class ModItems {
                     net.minecraft.world.item.ArmorItem.Type.HELMET,
                     new Item.Properties().stacksTo(1).durability(
                             com.trd.item.armor.GrenadierArmorMaterial.DURABILITY)));
+
+    // ═══════════════════════════════════════════════════════
+    // ИНТЕРАКТИВНЫЕ ТУЛТИПЫ (Shift — подробное описание)
+    // ═══════════════════════════════════════════════════════
+
+    /**
+     * Подробные описания предметов. Без записи здесь
+     * {@link MachineTooltipHandler} не знает ключ перевода и
+     * предмет не показывает подсказку «Зажми Shift».
+     *
+     * <p>Блоки регистрируются отдельно в {@link com.trd.block.basic.ModBlocks},
+     * потому что часть из них заводится как отдельный {@code DeferredItem} блока,
+     * а не как предмет из этого класса.
+     *
+     * <p>Сама функция {@code MachineTooltipRegistry.register} резолвит предмет
+     * лениво, так что статический инициализатор не зависит от порядка регистрации.
+     */
+    static {
+        // Металлургия и переработка
+        com.trd.api.tooltip.MachineTooltipRegistry.register(SMELTER_ITEM, "tooltip.trd.machine.smelter.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(DROBITEL_ITEM, "tooltip.trd.machine.drobitel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(BLADE, "tooltip.trd.machine.blade.desc");
+
+        // Статор
+        com.trd.api.tooltip.MachineTooltipRegistry.register(STATOR_ITEM, "tooltip.trd.machine.stator.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(COPPER_ROTOR, "tooltip.trd.machine.rotor.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(COPPER_COIL, "tooltip.trd.machine.stator_coil.desc");
+
+        // Передаточные механизмы
+        com.trd.api.tooltip.MachineTooltipRegistry.register(BEAM_PLACER, "tooltip.trd.machine.beam_placer.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(BELT, "tooltip.trd.machine.belt.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(FLYWHEEL_LIGHT, "tooltip.trd.machine.flywheel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(PULLEY, "tooltip.trd.machine.pulley.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(GEAR1_STEEL, "tooltip.trd.machine.gear.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(GEAR2_STEEL, "tooltip.trd.machine.gear.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(BEVEL_GEAR, "tooltip.trd.machine.bevel_gear.desc");
+
+        // Электричество и жидкости
+        com.trd.api.tooltip.MachineTooltipRegistry.register(ENERGY_CELL, "tooltip.trd.machine.energy_cell.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(WIRE_COIL, "tooltip.trd.machine.wire_coil.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(FLUID_IDENTIFIER, "tooltip.trd.machine.fluid_identifier.desc");
+
+        // Инструменты и броня
+        com.trd.api.tooltip.MachineTooltipRegistry.register(SCREWDRIVER, "tooltip.trd.machine.screwdriver.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(HAMMER, "tooltip.trd.machine.hammer.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(POKER, "tooltip.trd.machine.poker.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(PROTECTOR_STEEL, "tooltip.trd.machine.protector.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(PROTECTOR_LEAD, "tooltip.trd.machine.protector.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.register(PROTECTOR_TUNGSTEN, "tooltip.trd.machine.protector.desc");
+    }
 
     public static void register(IEventBus eventBus) {
         ITEMS.register(eventBus);

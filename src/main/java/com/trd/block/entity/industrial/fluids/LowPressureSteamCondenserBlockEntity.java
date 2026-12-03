@@ -1,22 +1,19 @@
 package com.trd.block.entity.industrial.fluids;
 
-import com.trd.api.fluids.ModFluids;
-import com.trd.api.fluids.system.FluidNetworkManager;
+import com.trd.api.industiral.fluids.ModFluids;
 import com.trd.block.basic.industrial.fluids.LowPressureSteamCondenserBlock;
 import com.trd.block.entity.ModBlockEntities;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluids;
+import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
@@ -150,8 +147,18 @@ public class LowPressureSteamCondenserBlockEntity extends FluidNodeBlockEntity {
         Direction right = facing.getCounterClockWise();
 
         for (Direction side : new Direction[]{left, right}) {
-            BlockEntity neighbor = level.getBlockEntity(pos.relative(side));
+            BlockPos neighborPos = pos.relative(side);
+            BlockEntity neighbor = level.getBlockEntity(neighborPos);
             if (neighbor instanceof LowPressureSteamCondenserBlockEntity other) {
+                // Порты касаются друг друга ТОЛЬКО если сосед правильно ориентирован:
+                // его боковой порт должен смотреть на общую грань. Если сосед подставил
+                // нам своё лицо/спину (там портов нет) — НЕ объединяемся.
+                BlockState neighborState = level.getBlockState(neighborPos);
+                IFluidHandler exposed = level.getCapability(
+                        Capabilities.FluidHandler.BLOCK, neighborPos, neighborState, neighbor, side.getOpposite());
+                if (exposed == null) {
+                    continue;
+                }
                 // Защита от двойного переноса: балансирует только "меньший" по координате
                 if (pos.asLong() < other.getBlockPos().asLong()) {
                     balanceTanks(this.steamTank, other.steamTank);

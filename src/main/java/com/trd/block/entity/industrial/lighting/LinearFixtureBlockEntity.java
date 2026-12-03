@@ -1,9 +1,9 @@
 package com.trd.block.entity.industrial.lighting;
 
-import com.trd.api.energy.EnergyNetworkManager;
-import com.trd.api.energy.IEnergyConnector;
-import com.trd.api.energy.IEnergyReceiver;
-import com.trd.api.energy.LightEnergyStorage;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
+import com.trd.api.industiral.energy.IEnergyConnector;
+import com.trd.api.industiral.energy.IEnergyReceiver;
+import com.trd.api.industiral.energy.LightEnergyStorage;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.basic.industrial.lighting.LampLightBlock;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;

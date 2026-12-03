@@ -1,11 +1,12 @@
 package com.trd.block.entity.industrial.fluids;
 
-import com.trd.api.fluids.system.*;
+import com.trd.api.industiral.fluids.system.*;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.basic.industrial.fluids.FluidBarrelBlock;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.item.ModItems;
 import com.trd.item.industrial.fluids.FluidIdentifierItem;
+import com.trd.item.industrial.fluids.InfiniteFluidBarrelItem;
 import com.trd.menu.industrial.FluidBarrelMenu;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -42,7 +43,6 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
-import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import org.joml.Vector3f;
@@ -77,7 +77,7 @@ public class FluidBarrelBlockEntity extends FluidNodeBlockEntity implements Menu
             if (slot == IDENTIFIER_SLOT) return stack.getItem() instanceof FluidIdentifierItem;
             if (slot == FILL_IN_SLOT) return net.neoforged.neoforge.fluids.FluidUtil.getFluidHandler(stack).isPresent();
             if (slot == DRAIN_IN_SLOT) {
-                if (stack.getItem() instanceof com.trd.item.tools.InfiniteFluidBarrelItem) return true;
+                if (stack.getItem() instanceof InfiniteFluidBarrelItem) return true;
                 return net.neoforged.neoforge.fluids.FluidUtil.getFluidHandler(stack).isPresent();
             }
             if (slot == PROTECTOR_SLOT) {
@@ -136,6 +136,46 @@ public class FluidBarrelBlockEntity extends FluidNodeBlockEntity implements Menu
                 ResourceLocation loc = net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(stack.getFluid());
                 if (loc != null && !loc.toString().equals(fluidFilter)) return false;
                 return super.isFluidValid(stack);
+            }
+            @Override
+            public int fill(FluidStack resource, FluidAction action) {
+                if (resource.isEmpty() || !isFluidValid(resource)) {
+                    return 0;
+                }
+                if (!fluid.isEmpty()
+                        && fluid.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                        && resource.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                        && !FluidStack.isSameFluidSameComponents(fluid, resource)) {
+                    int filled = Math.min(capacity - fluid.getAmount(), resource.getAmount());
+                    if (action.execute() && filled > 0) {
+                        FluidStack updated = fluid.copyWithAmount(fluid.getAmount() + filled);
+                        var compType = com.trd.api.capabilities.ModDataComponents.WELLHEAD_FLUID_DATA.get();
+                        com.trd.api.capabilities.ModDataComponents.WellheadFluidData blended =
+                                com.trd.api.capabilities.ModDataComponents.WellheadFluidData.blend(
+                                        fluid.get(compType), fluid.getAmount(),
+                                        resource.get(compType), filled
+                                );
+                        if (blended != null) {
+                            updated.set(compType, blended);
+                        }
+                        setFluid(updated);
+                        onContentsChanged();
+                    }
+                    return filled;
+                }
+                return super.fill(resource, action);
+            }
+            @Override
+            public @NotNull FluidStack drain(FluidStack resource, FluidAction action) {
+                if (resource.isEmpty() || fluid.isEmpty()) {
+                    return FluidStack.EMPTY;
+                }
+                if (fluid.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                        && resource.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                        && !FluidStack.isSameFluidSameComponents(fluid, resource)) {
+                    return drain(resource.getAmount(), action);
+                }
+                return super.drain(resource, action);
             }
         };
     }
@@ -401,7 +441,7 @@ public class FluidBarrelBlockEntity extends FluidNodeBlockEntity implements Menu
     protected void processBuckets() {
         ItemStack drainIn = itemHandler.getStackInSlot(DRAIN_IN_SLOT);
         if (!drainIn.isEmpty()) {
-            if (drainIn.getItem() instanceof com.trd.item.tools.InfiniteFluidBarrelItem) {
+            if (drainIn.getItem() instanceof InfiniteFluidBarrelItem) {
                 if (!this.fluidFilter.equals("none")) {
                     Fluid filterFluid = net.minecraft.core.registries.BuiltInRegistries.FLUID.get(ResourceLocation.parse(this.fluidFilter));
                     if (filterFluid != null && filterFluid != Fluids.EMPTY) {

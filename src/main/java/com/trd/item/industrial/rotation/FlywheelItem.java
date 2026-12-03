@@ -1,14 +1,13 @@
 package com.trd.item.industrial.rotation;
 
-import com.trd.api.rotation.KineticNetworkManager;
-import com.trd.api.rotation.ShaftDiameter;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
+import com.trd.api.industiral.rotation.ShaftDiameter;
 import com.trd.block.basic.industrial.rotation.ShaftBlock;
 import com.trd.block.entity.industrial.rotation.ShaftBlockEntity;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
@@ -83,7 +82,7 @@ public class FlywheelItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        // Описание (tooltip.trd.machine.flywheel.desc) открывается через MachineTooltipRegistry по Shift
         super.appendHoverText(stack, context, tooltip, flag);
-        tooltip.add(Component.translatable("tooltip.trd.machine.flywheel.desc").withStyle(ChatFormatting.GRAY));
     }
 }

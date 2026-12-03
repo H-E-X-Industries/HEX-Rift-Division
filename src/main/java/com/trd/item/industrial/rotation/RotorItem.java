@@ -1,6 +1,6 @@
 package com.trd.item.industrial.rotation;
 
-import com.trd.api.rotation.KineticNetworkManager;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
 import com.trd.block.basic.industrial.rotation.ShaftBlock;
 import com.trd.block.entity.industrial.rotation.ShaftBlockEntity;
 import net.minecraft.ChatFormatting;
@@ -66,7 +66,7 @@ public class RotorItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        // Описание (tooltip.trd.machine.rotor.desc) открывается через MachineTooltipRegistry по Shift
         super.appendHoverText(stack, context, tooltip, flag);
-        tooltip.add(Component.translatable("tooltip.trd.machine.rotor.desc").withStyle(ChatFormatting.GRAY));
     }
 }

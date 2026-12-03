@@ -55,6 +55,11 @@ public class ModModels {
     
     public static final PartialModel CENTRIFUGE_CYLINDER_LOPASTI = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/centrifuge_cylinder_lopasti"));
 
+    // Нефтевышка
+    public static final PartialModel ROTARY_TABLE_BASE = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/rotary_table_base_part"));
+    public static final PartialModel ROTARY_DISK = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/rotary_disk_part"));
+    public static final PartialModel DRILL_PIPE = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/drill_pipe_part"));
+
     // Floodlight partial models (BER / Flywheel)
     public static final PartialModel FLOODLIGHT_BASE     = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_base"));
     public static final PartialModel FLOODLIGHT_YOKE     = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_yoke"));
@@ -75,13 +80,13 @@ public class ModModels {
 
     static {
         String[] materials = {"iron", "duralumin", "steel", "titanium", "tungsten_carbide"};
-        int[] gearSizes = {1, 2, 3};
-        for (int size : gearSizes) {
-            for (String mat : materials) {
-                String name = "gear" + size + "_" + mat; 
-                GEAR_MODELS.put(name, PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/" + name)));
-            }
-        }
+        // ВАЖНО: ключи карты — это РЕАЛЬНЫЕ registry-пути предметов GearItem,
+        // именно так ищет модель ShaftVisual.rebuildGear() / ShaftRenderer.
+        // Раньше тут были ключи "gear1_steel"/"gear2_steel" — они никогда не совпадали
+        // с путями предметов ("steel_gear_small"/"steel_gear_medium"), поэтому шестерни
+        // на вале не рендерились (lookup возвращал null и молча пропускался).
+        GEAR_MODELS.put("steel_gear_small",  PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/steel_gear_small")));
+        GEAR_MODELS.put("steel_gear_medium", PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/steel_gear_medium")));
 
         String[] diameters = {"light", "medium", "heavy"};
         for (String dia : diameters) {

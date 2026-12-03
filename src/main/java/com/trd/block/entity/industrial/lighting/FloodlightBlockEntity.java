@@ -1,8 +1,8 @@
 package com.trd.block.entity.industrial.lighting;
 
-import com.trd.api.energy.EnergyNetworkManager;
-import com.trd.api.energy.IEnergyConnector;
-import com.trd.api.energy.IEnergyReceiver;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
+import com.trd.api.industiral.energy.IEnergyConnector;
+import com.trd.api.industiral.energy.IEnergyReceiver;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.lighting.LampOpticsHelper.OpticalClass;
@@ -1387,7 +1387,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     @Nullable
     public net.neoforged.neoforge.energy.IEnergyStorage getEnergyStorage(@Nullable Direction side) {
-        return canConnectEnergy(side) ? new com.trd.api.energy.LightEnergyStorage(this) : null;
+        return canConnectEnergy(side) ? new com.trd.api.industiral.energy.LightEnergyStorage(this) : null;
     }
 
     // ==================== LIFECYCLE & NETWORK ====================

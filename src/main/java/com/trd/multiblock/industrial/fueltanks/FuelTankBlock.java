@@ -1,6 +1,6 @@
 package com.trd.multiblock.industrial.fueltanks;
 
-import com.trd.api.fluids.system.BaseFluidType;
+import com.trd.api.industiral.fluids.system.BaseFluidType;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.item.industrial.fluids.FluidIdentifierItem;
@@ -13,9 +13,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Containers;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -53,7 +51,7 @@ public class FuelTankBlock extends BaseEntityBlock implements com.trd.multiblock
     protected com.mojang.serialization.MapCodec<? extends BaseEntityBlock> codec() { return CODEC; }
 
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
-    private static MultiblockStructureHelper helper;
+    private static volatile MultiblockStructureHelper helper;
     private static final String CAPACITY = "768000";
 
     public FuelTankBlock(Properties properties) {
@@ -250,8 +248,11 @@ public class FuelTankBlock extends BaseEntityBlock implements com.trd.multiblock
         net.minecraft.world.item.component.CustomData customData = stack.getOrDefault(net.minecraft.core.component.DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.CustomData.EMPTY);
         net.minecraft.nbt.CompoundTag beTag = customData.copyTag();
 
-        String fluidName = beTag != null ? beTag.getString("FluidName") : "";
-        int amount = beTag != null ? beTag.getInt("Amount") : 0;
+        // NeoForge 1.21.1 пишет FluidTank в NBT как вложенный объект "Fluid",
+        // {"id":...,"amount":...} — старые ключи FluidName/Amount (1.20.x) больше не валидны.
+        net.minecraft.nbt.CompoundTag fluidTag = (beTag != null && beTag.contains("Fluid")) ? beTag.getCompound("Fluid") : null;
+        String fluidName = fluidTag != null && !fluidTag.isEmpty() ? fluidTag.getString("id") : "";
+        int amount = fluidTag != null && !fluidTag.isEmpty() ? fluidTag.getInt("amount") : 0;
         boolean hasFluid = !fluidName.isEmpty() && !fluidName.equals("minecraft:empty") && amount > 0;
 
         String filter = beTag != null ? beTag.getString("FluidFilter") : "";

@@ -1,6 +1,6 @@
 package com.trd.multiblock.industrial.stanok;
 
-import com.trd.api.rotation.KineticNetworkManager;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.multiblock.system.IMultiblockController;
@@ -67,7 +67,7 @@ public class StanokBlock extends BaseEntityBlock implements IMultiblockControlle
     public static final com.mojang.serialization.MapCodec<StanokBlock> CODEC = simpleCodec(StanokBlock::new);
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
 
-    private static MultiblockStructureHelper helper;
+    private static volatile MultiblockStructureHelper helper;
 
     public StanokBlock(BlockBehaviour.Properties properties) {
         super(properties.noOcclusion().strength(3.0f, 10.0f));

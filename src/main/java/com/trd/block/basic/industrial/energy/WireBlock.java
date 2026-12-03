@@ -13,8 +13,6 @@ import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntityTicker;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -24,14 +22,14 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 import org.slf4j.Logger;
-import com.trd.api.energy.EnergyNetworkManager;
-import com.trd.api.energy.IEnergyConnector;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
+import com.trd.api.industiral.energy.IEnergyConnector;
 import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
 import com.trd.block.basic.industrial.lighting.EmptySocketBlock;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.block.entity.industrial.energy.WireBlockEntity;
-import com.trd.capability.ModCapabilities;
+import com.trd.api.capabilities.ModCapabilities;
 
 import javax.annotation.Nullable;
 import java.util.Map;

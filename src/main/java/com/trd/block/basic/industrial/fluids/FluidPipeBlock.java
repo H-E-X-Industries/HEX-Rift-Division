@@ -1,6 +1,6 @@
 package com.trd.block.basic.industrial.fluids;
 
-import com.trd.api.fluids.system.*;
+import com.trd.api.industiral.fluids.system.*;
 import com.trd.block.entity.industrial.fluids.FluidPipeBlockEntity;
 import com.trd.item.industrial.fluids.FluidIdentifierItem;
 import net.minecraft.ChatFormatting;
@@ -11,7 +11,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
@@ -80,7 +79,7 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
         builder.add(NORTH, SOUTH, EAST, WEST, UP, DOWN, NONE, WATERLOGGED);
     }
 
-    public static final com.mojang.serialization.MapCodec<FluidPipeBlock> CODEC = simpleCodec(properties -> new FluidPipeBlock(com.trd.api.fluids.system.PipeTier.BRONZE, properties));
+    public static final com.mojang.serialization.MapCodec<FluidPipeBlock> CODEC = simpleCodec(properties -> new FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.BRONZE, properties));
     @Override protected com.mojang.serialization.MapCodec<? extends Block> codec() { return CODEC; }
 
     @Override
@@ -184,7 +183,7 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
 
                 FluidNetworkManager manager = FluidNetworkManager.get(serverLevel);
                 for (BlockPos nodePos : positionsToUpdate) {
-                    com.trd.api.fluids.system.FluidNetwork net = manager.getNetwork(nodePos);
+                    com.trd.api.industiral.fluids.system.FluidNetwork net = manager.getNetwork(nodePos);
                     if (net != null) {
                         net.invalidateFluidCache();
                     }
@@ -200,7 +199,12 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
                             updateCount++;
                         }
                         manager.addNode(nodePos);
-                        serverLevel.getBlockState(nodePos).updateNeighbourShapes(serverLevel, nodePos, 3);
+                        BlockState curState = serverLevel.getBlockState(nodePos);
+                        BlockState nextState = this.updateConnections(serverLevel, nodePos, curState);
+                        if (!nextState.equals(curState)) {
+                            serverLevel.setBlock(nodePos, nextState, 3);
+                        }
+                        nextState.updateNeighbourShapes(serverLevel, nodePos, 3);
                     }
                 }
                 
@@ -211,7 +215,7 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
             } else {
                 if (level.getBlockEntity(pos) instanceof FluidPipeBlockEntity be) {
                     FluidNetworkManager manager = FluidNetworkManager.get(serverLevel);
-                    com.trd.api.fluids.system.FluidNetwork net = manager.getNetwork(pos);
+                    com.trd.api.industiral.fluids.system.FluidNetwork net = manager.getNetwork(pos);
                     if (net != null) {
                         net.invalidateFluidCache();
                     }
@@ -252,7 +256,7 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
     }
 
     private boolean checkExternalMeltdown(ServerLevel level, BlockPos pos) {
-        com.trd.api.fluids.system.PipeTier tier = this.getTier();
+        com.trd.api.industiral.fluids.system.PipeTier tier = this.getTier();
         java.util.List<BlockPos> positionsToCheck = new java.util.ArrayList<>();
         positionsToCheck.add(pos);
         for (Direction dir : Direction.values()) positionsToCheck.add(pos.relative(dir));
@@ -298,9 +302,11 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
     private boolean canConnectTo(LevelAccessor level, BlockPos myPos, BlockPos neighborPos, Direction dir) {
         BlockState neighborState = level.getBlockState(neighborPos);
         if (neighborState.getBlock() instanceof FluidPipeBlock) {
-            if (level.getBlockEntity(myPos) instanceof FluidPipeBlockEntity myBE &&
-                    level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity neighborBE) {
-                return myBE.getFilterFluid() == neighborBE.getFilterFluid();
+            if (level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity neighborBE) {
+                Fluid myFilter = (level.getBlockEntity(myPos) instanceof FluidPipeBlockEntity myBE)
+                        ? myBE.getFilterFluid()
+                        : Fluids.EMPTY;
+                return myFilter == neighborBE.getFilterFluid();
             }
         }
         BlockEntity neighborBE = level.getBlockEntity(neighborPos);
@@ -313,7 +319,8 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         FluidState fluidstate = context.getLevel().getFluidState(context.getClickedPos());
-        return this.defaultBlockState().setValue(WATERLOGGED, fluidstate.getType() == Fluids.WATER);
+        BlockState baseState = this.defaultBlockState().setValue(WATERLOGGED, fluidstate.getType() == Fluids.WATER);
+        return updateConnections(context.getLevel(), context.getClickedPos(), baseState);
     }
 
     @Override

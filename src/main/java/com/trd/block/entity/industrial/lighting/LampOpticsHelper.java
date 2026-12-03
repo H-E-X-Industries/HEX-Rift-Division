@@ -1,6 +1,6 @@
 package com.trd.block.entity.industrial.lighting;
 
-import com.trd.api.paint.IPaintableConduit;
+import com.trd.api.industiral.redstone.IPaintableConduit;
 import com.trd.block.basic.industrial.energy.PaintableWireBlock;
 import com.trd.block.basic.industrial.energy.WireBlock;
 import com.trd.block.basic.industrial.lighting.ElectricLampBlock;

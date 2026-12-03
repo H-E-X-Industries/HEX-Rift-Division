@@ -1,5 +1,7 @@
 package com.trd.client;
 
+import com.trd.block.basic.deco.ScorchedBasaltBlock;
+import com.trd.block.basic.deco.CraterBasaltBlock;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.client.render.visual.MillstoneVisual;
 import com.trd.client.render.flywheel.ModModels;
@@ -32,6 +34,7 @@ public class ModClientSetup {
         event.register(com.trd.menu.ModMenuTypes.MOTOR_ELECTRO_MENU.get(), com.trd.client.overlay.gui.GUIMotorElectro::new);
         event.register(com.trd.menu.ModMenuTypes.HEATER_MENU.get(), com.trd.client.overlay.gui.GUIHeater::new);
         event.register(com.trd.menu.ModMenuTypes.SMELTER_MENU.get(), com.trd.client.overlay.gui.GUISmelter::new);
+        event.register(com.trd.menu.ModMenuTypes.SMALL_SMELTER_MENU.get(), com.trd.client.overlay.gui.GUISmallSmelter::new);
         event.register(com.trd.menu.ModMenuTypes.CC_MACHINE_MENU.get(), com.trd.client.overlay.gui.GUICCMachine::new);
         event.register(com.trd.menu.ModMenuTypes.DROBITEL_MENU.get(), com.trd.client.overlay.gui.DrobitelScreen::new);
         event.register(com.trd.menu.ModMenuTypes.CENTRIFUGE_MENU.get(), com.trd.client.overlay.gui.CentrifugeScreen::new);
@@ -66,6 +69,7 @@ public class ModClientSetup {
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_lit")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_broken")));
     }
+
     @SubscribeEvent
     public static void registerRenderers(net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.MACHINE_BATTERY_BE.get(), com.trd.client.gecko.block.energy.MachineBatteryRenderer::new);
@@ -96,6 +100,14 @@ public class ModClientSetup {
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(), com.trd.client.render.ber.FloodlightBlockEntityRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.SOCKET_BE.get(), com.trd.client.render.ber.SocketBlockEntityRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(), com.trd.client.render.ber.LinearFixtureBlockEntityRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.MUD_CROSS_BE.get(),
+                com.trd.client.gltf.blockentity.drilling.MudCrossRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.ROTARY_TABLE_BE.get(),
+                com.trd.client.gltf.blockentity.drilling.RotaryTableRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.PIPE_DRUM_BE.get(),
+                com.trd.client.gltf.blockentity.drilling.PipeDrumRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.DRILL_PIPE_BE.get(),
+                com.trd.client.render.ber.DrillPipeRenderer::new);
 
         // Пять текстур пули сшиваются в один атлас вариантов. Звать надо до
         // первого выстрела, иначе первые пули просто не рисуются: модель
@@ -118,6 +130,8 @@ public class ModClientSetup {
                 com.trd.client.gecko.entity.mobs.DepthWormRenderer::new);
         event.registerEntityRenderer(com.trd.entity.ModEntities.DEPTH_WORM_BRUTAL.get(),
                 com.trd.client.gecko.entity.mobs.DepthWormBrutalRenderer::new);
+        event.registerEntityRenderer(com.trd.entity.ModEntities.LAUNCHED_DRILL_PIPE.get(),
+                com.trd.client.render.entity.LaunchedDrillPipeRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.TURRET_LIGHT_PLACER_BE.get(),
                 com.trd.client.gecko.block.turrets.TurretLightPlacerRenderer::new);
 
@@ -157,10 +171,9 @@ public class ModClientSetup {
 
     @SubscribeEvent
     public static void registerKeyMappings(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent event) {
-        event.register(com.trd.client.config.ModKeyBindings.RELOAD_KEY);
-        event.register(com.trd.client.config.ModKeyBindings.UNLOAD_KEY);
-        event.register(com.trd.client.config.ModKeyBindings.DEBUG_RENDER_KEY);
-        event.register(com.trd.client.config.ModKeyBindings.HEAT_DEBUG_KEY);
+        event.register(com.trd.api.capabilities.config.ModKeyBindings.RELOAD_KEY);
+        event.register(com.trd.api.capabilities.config.ModKeyBindings.UNLOAD_KEY);
+        event.register(com.trd.api.capabilities.config.ModKeyBindings.DEBUG_RENDER_KEY);
     }
 
     @SubscribeEvent
@@ -200,10 +213,10 @@ public class ModClientSetup {
             return -1;
         }, com.trd.item.ModItems.PIPETTE.get(), com.trd.item.ModItems.PIPETTE_IDUSTRIAL.get(), com.trd.item.ModItems.FLUID_TANK_IRON.get());
 
-        for (net.neoforged.neoforge.registries.DeferredHolder<net.minecraft.world.item.Item, ? extends net.minecraft.world.item.Item> dropObj : com.trd.api.fluids.ModFluids.getAllFluidDrops().values()) {
+        for (net.neoforged.neoforge.registries.DeferredHolder<net.minecraft.world.item.Item, ? extends net.minecraft.world.item.Item> dropObj : com.trd.api.industiral.fluids.ModFluids.getAllFluidDrops().values()) {
             event.register((stack, tintIndex) -> {
                 if (tintIndex == 0) {
-                    if (stack.getItem() instanceof com.trd.api.fluids.system.FluidDropItem drop) {
+                    if (stack.getItem() instanceof com.trd.api.industiral.fluids.system.FluidDropItem drop) {
                         return net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions.of(drop.getFluidType())
                                 .getTintColor() | 0xFF000000;
                     }
@@ -213,13 +226,13 @@ public class ModClientSetup {
         }
 
         // Overwrite specific ones
-        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFF717070 : -1, com.trd.api.fluids.ModFluids.FLUID_DROP_NONE.get());
-        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFFE64306 : -1, com.trd.api.fluids.ModFluids.FLUID_DROP_LAVA.get());
-        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFF4487FF : -1, com.trd.api.fluids.ModFluids.FLUID_DROP_WATER.get());
+        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFF717070 : -1, com.trd.api.industiral.fluids.ModFluids.FLUID_DROP_NONE.get());
+        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFFE64306 : -1, com.trd.api.industiral.fluids.ModFluids.FLUID_DROP_LAVA.get());
+        event.register((stack, tintIndex) -> tintIndex == 0 ? 0xFF4487FF : -1, com.trd.api.industiral.fluids.ModFluids.FLUID_DROP_WATER.get());
 
         // === Metallurgy Heat Gradients ===
-        com.trd.api.metallurgy.system.ItemHeatColorRegistry.registerMixed(
-                com.trd.api.metallurgy.system.ItemHeatColorRegistry.HeatGradient.RED_TO_WHITE,
+        com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.registerMixed(
+                com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.HeatGradient.RED_TO_WHITE,
                 net.minecraft.world.item.Items.NETHERITE_INGOT,
                 net.minecraft.world.item.Items.NETHERITE_BLOCK,
                 net.minecraft.world.item.Items.NETHERITE_PICKAXE,
@@ -233,8 +246,8 @@ public class ModClientSetup {
                 net.minecraft.world.item.Items.NETHERITE_BOOTS
         );
 
-        com.trd.api.metallurgy.system.ItemHeatColorRegistry.registerMixed(
-                com.trd.api.metallurgy.system.ItemHeatColorRegistry.HeatGradient.ORANGE_TO_WHITE,
+        com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.registerMixed(
+                com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.HeatGradient.ORANGE_TO_WHITE,
                 net.minecraft.world.item.Items.COPPER_INGOT,
                 net.minecraft.world.item.Items.COPPER_BLOCK,
                 net.minecraft.world.item.Items.RAW_COPPER,
@@ -317,8 +330,8 @@ public class ModClientSetup {
                 com.trd.main.ResourceRegistry.getBlock("zinc")
         );
 
-        com.trd.api.metallurgy.system.ItemHeatColorRegistry.registerMixed(
-                com.trd.api.metallurgy.system.ItemHeatColorRegistry.HeatGradient.BLUE_TO_WHITE,
+        com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.registerMixed(
+                com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.HeatGradient.BLUE_TO_WHITE,
                 com.trd.main.ResourceRegistry.getMainUnit("neodymium"),
                 com.trd.main.ResourceRegistry.getSmallUnit("neodymium"),
                 com.trd.main.ResourceRegistry.getBlock("neodymium")
@@ -398,7 +411,7 @@ public class ModClientSetup {
         );
 
         // Slag handler
-        event.register((stack, tintIndex) -> com.trd.api.metallurgy.system.ItemHeatColorRegistry.getSlagHeatColor(stack, tintIndex),
+        event.register((stack, tintIndex) -> com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.getSlagHeatColor(stack, tintIndex),
                 com.trd.item.ModItems.SLAG.get()
         );
 
@@ -414,7 +427,7 @@ public class ModClientSetup {
                     if (tag.contains("MetalId")) {
                         try {
                             net.minecraft.resources.ResourceLocation id = net.minecraft.resources.ResourceLocation.parse(tag.getString("MetalId"));
-                            return com.trd.api.metallurgy.system.MetallurgyRegistry.get(id)
+                            return com.trd.api.industiral.metallurgy.system.MetallurgyRegistry.get(id)
                                     .map(m -> 0xFF000000 | m.getColor())
                                     .orElse(-1);
                         } catch (Exception ignored) {}
@@ -426,16 +439,16 @@ public class ModClientSetup {
 
         // Кусок фракции: тинт по цвету фракции и состоянию
         event.register((stack, tintIndex) -> {
-            if (tintIndex == 0 && stack.getItem() instanceof com.trd.item.conglomerates.FractionChunkItem) {
-                return com.trd.item.conglomerates.FractionChunkItem.getDisplayColor(stack);
+            if (tintIndex == 0 && stack.getItem() instanceof com.trd.item.nature.conglomerates.FractionChunkItem) {
+                return com.trd.item.nature.conglomerates.FractionChunkItem.getDisplayColor(stack);
             }
             return -1;
         }, com.trd.item.ModItems.FRACTION_CHUNK.get());
 
         // Кусочек металла: тинт по цвету металла
         event.register((stack, tintIndex) -> {
-            if (tintIndex == 0 && stack.getItem() instanceof com.trd.item.conglomerates.MetalPieceItem) {
-                return com.trd.item.conglomerates.MetalPieceItem.getDisplayColor(stack);
+            if (tintIndex == 0 && stack.getItem() instanceof com.trd.item.nature.conglomerates.MetalPieceItem) {
+                return com.trd.item.nature.conglomerates.MetalPieceItem.getDisplayColor(stack);
             }
             return -1;
         }, com.trd.item.ModItems.METAL_PIECE.get());
@@ -459,7 +472,7 @@ public class ModClientSetup {
             }
         }
         if (!valid.isEmpty()) {
-            event.register((stack, tintIndex) -> com.trd.api.metallurgy.system.ItemHeatColorRegistry.getHeatColor(stack, tintIndex), valid.toArray(new net.minecraft.world.level.ItemLike[0]));
+            event.register((stack, tintIndex) -> com.trd.api.industiral.metallurgy.system.ItemHeatColorRegistry.getHeatColor(stack, tintIndex), valid.toArray(new net.minecraft.world.level.ItemLike[0]));
         }
     }
 
@@ -490,9 +503,9 @@ public class ModClientSetup {
         // Их модели помечены tintindex, значит CraterTints.onModelBake их НЕ оборачивает —
         // без этого хендлера tint не применяется вовсе.
         event.register((state, level, pos, tintIndex) -> {
-            int dark = state.getValue(com.trd.block.basic.CraterBasaltBlock.DARKNESS);
+            int dark = state.getValue(CraterBasaltBlock.DARKNESS);
             float f = 1.0f - com.trd.client.render.CraterTints.MAX_DARKNESS_RATIO
-                    * (dark / (float) com.trd.block.basic.CraterBasaltBlock.MAX_DARK);
+                    * (dark / (float) CraterBasaltBlock.MAX_DARK);
             int c = (int) (255.0f * f);
             return 0xFF000000 | (c << 16) | (c << 8) | c;
         }, com.trd.block.basic.ModBlocks.BASALT_SOFT.get(), com.trd.block.basic.ModBlocks.BASALT_SOFT_2.get(),
@@ -503,10 +516,10 @@ public class ModClientSetup {
         // LIGHT=0 это темно у центра воронки. Модели помечены tintindex, поэтому
         // CraterTints их не оборачивает и цвет обязан приходить отсюда.
         event.register((state, level, pos, tintIndex) -> {
-            int light = state.getValue(com.trd.block.basic.ScorchedBasaltBlock.LIGHT);
+            int light = state.getValue(ScorchedBasaltBlock.LIGHT);
             float f = 1.0f - com.trd.client.render.CraterTints.MAX_DARKNESS_RATIO
-                    * ((com.trd.block.basic.ScorchedBasaltBlock.MAX_LIGHT - light)
-                       / (float) com.trd.block.basic.ScorchedBasaltBlock.MAX_LIGHT);
+                    * ((ScorchedBasaltBlock.MAX_LIGHT - light)
+                       / (float) ScorchedBasaltBlock.MAX_LIGHT);
             int c = (int) (255.0f * f);
             return 0xFF000000 | (c << 16) | (c << 8) | c;
         }, com.trd.block.basic.ModBlocks.BASALT_SCORCHED.get());
@@ -661,10 +674,20 @@ public class ModClientSetup {
                 net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(com.trd.main.MainRegistry.MOD_ID, "filled"),
                 (pStack, pLevel, pEntity, pSeed) ->
                         com.trd.item.industrial.fluids.FluidContainerItem.isFilled(pStack) ? 1.0f : 0.0f);
+        net.minecraft.client.renderer.item.ItemProperties.register(com.trd.item.ModItems.PIPETTE_IDUSTRIAL.get(),
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(com.trd.main.MainRegistry.MOD_ID, "filled"),
+                (pStack, pLevel, pEntity, pSeed) ->
+                        com.trd.item.industrial.fluids.FluidContainerItem.isFilled(pStack) ? 1.0f : 0.0f);
         net.minecraft.client.renderer.item.ItemProperties.register(com.trd.item.ModItems.FLUID_TANK_IRON.get(),
                 net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(com.trd.main.MainRegistry.MOD_ID, "filled"),
                 (pStack, pLevel, pEntity, pSeed) ->
                         com.trd.item.industrial.fluids.FluidContainerItem.isFilled(pStack) ? 1.0f : 0.0f);
+
+        // Катушка провода: модель переключается при наличии провода на катушке
+        net.minecraft.client.renderer.item.ItemProperties.register(com.trd.item.ModItems.WIRE_COIL.get(),
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(com.trd.main.MainRegistry.MOD_ID, "wires"),
+                (pStack, pLevel, pEntity, pSeed) ->
+                        com.trd.item.industrial.energy.WireCoilItem.getWires(pStack) > 0 ? 1.0f : 0.0f);
 
         VisualizerRegistry.setVisualizer(ModBlockEntities.MILLSTONE.get(), new BlockEntityVisualizer<com.trd.block.entity.industrial.rotation.MillstoneBlockEntity>() {
             @Override
@@ -894,6 +917,34 @@ public class ModClientSetup {
             @Override
             public boolean skipVanillaRender(com.trd.multiblock.industrial.stanok.StanokBlockEntity be) {
                 return false;
+            }
+        });
+
+        VisualizerRegistry.setVisualizer(ModBlockEntities.ROTARY_TABLE_BE.get(), new BlockEntityVisualizer<com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity>() {
+            @Override
+            public BlockEntityVisual<? super com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity> createVisual(VisualizationContext ctx, com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity be, float partialTick) {
+                com.trd.client.render.IrisShadowBridge.track(be);
+                return new com.trd.client.render.visual.RotaryTableVisual(ctx, be, partialTick);
+            }
+
+            @Override
+            public boolean skipVanillaRender(com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity be) {
+                if (com.hex.hexrender.direct.HexIrisBridge.isShadowPassActive()) return false;
+                return !be.isDerrickAssembled() && !be.shouldRenderStage2Hologram();
+            }
+        });
+
+        VisualizerRegistry.setVisualizer(ModBlockEntities.DRILL_PIPE_BE.get(), new BlockEntityVisualizer<com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity>() {
+            @Override
+            public BlockEntityVisual<? super com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity> createVisual(VisualizationContext ctx, com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity be, float partialTick) {
+                com.trd.client.render.IrisShadowBridge.track(be);
+                return new com.trd.client.render.visual.DrillPipeVisual(ctx, be, partialTick);
+            }
+
+            @Override
+            public boolean skipVanillaRender(com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity be) {
+                if (com.hex.hexrender.direct.HexIrisBridge.isShadowPassActive()) return false;
+                return true;
             }
         });
     }

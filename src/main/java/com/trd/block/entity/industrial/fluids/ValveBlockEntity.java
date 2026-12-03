@@ -1,6 +1,6 @@
 package com.trd.block.entity.industrial.fluids;
 
-import com.trd.api.fluids.system.FluidNetworkManager;
+import com.trd.api.industiral.fluids.system.FluidNetworkManager;
 import com.trd.block.basic.industrial.fluids.ValveBlock;
 import com.trd.block.entity.ModBlockEntities;
 import net.minecraft.core.BlockPos;
@@ -8,11 +8,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.core.Direction;
-import net.neoforged.neoforge.fluids.FluidStack;
-import net.neoforged.neoforge.fluids.capability.IFluidHandler;
-import org.jetbrains.annotations.NotNull;
-import javax.annotation.Nullable;
 
 /**
  * BlockEntity клапана.
@@ -44,7 +39,10 @@ public class ValveBlockEntity extends FluidPipeBlockEntity {
             BlockState state = getBlockState();
             if (state.getBlock() instanceof ValveBlock && state.getValue(ValveBlock.POWERED)) {
                 FluidNetworkManager manager = FluidNetworkManager.get((ServerLevel) this.level);
-                manager.ensureNodeConnected(getBlockPos());
+                // reanchorNode вместо ensureNodeConnected: привязка узла к сети могла
+                // устареть после rebuildAllNetworks при выгруженном чанке,
+                // пересоединяем строго по актуальным соседям и фильтрам.
+                manager.reanchorNode(getBlockPos());
             }
             // Синхронизируем предыдущий уровень сигнала с фактическим: источник мог
             // измениться, пока чанк был выгружен (иначе первый фронт теряется).

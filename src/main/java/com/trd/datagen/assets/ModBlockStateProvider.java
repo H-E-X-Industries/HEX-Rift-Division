@@ -83,6 +83,7 @@ public class ModBlockStateProvider extends BlockStateProvider {
         cubeAllWithItem(ModBlocks.CONCRETE);
         cubeAllWithItem(ModBlocks.CONCRETE_HAZARD_NEW);
         cubeAllWithItem(ModBlocks.CONCRETE_HAZARD_OLD);
+        cubeAllWithItem(ModBlocks.CONCRETE_HAZARD_BRIGHT);
         cubeAllWithItem(ModBlocks.CONCRETE_TILE);
         cubeAllWithItem(ModBlocks.CONCRETE_TILE_ALT);
         cubeAllWithItem(ModBlocks.CONCRETE_TILE_ALT_BLUE);
@@ -110,6 +111,12 @@ public class ModBlockStateProvider extends BlockStateProvider {
         cubeAllWithItem(ModBlocks.ASBESTOS_TILE);
         cubeAllWithItem(ModBlocks.SULFUR_TILE);
         cubeAllWithItem(ModBlocks.SULFUR_BRICKS);
+
+        // Нефтяные породы
+        cubeAllWithItem(ModBlocks.POROUS_OIL_STONE);
+        cubeAllWithItem(ModBlocks.DEEPSLATE_OIL_SHALE);
+        cubeAllWithItem(ModBlocks.OIL_SAND);
+        cubeAllWithItem(ModBlocks.OIL_DIRT);
 
         // Металлы / декор
         cubeAllWithItem(ModBlocks.DECO_STEEL);

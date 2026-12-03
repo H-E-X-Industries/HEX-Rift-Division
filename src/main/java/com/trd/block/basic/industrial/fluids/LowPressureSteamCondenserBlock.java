@@ -32,11 +32,8 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
-import net.minecraft.world.level.storage.loot.LootParams;
-import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -144,19 +141,6 @@ public class LowPressureSteamCondenserBlock extends BaseEntityBlock implements S
                 level.addParticle(ParticleTypes.BUBBLE_COLUMN_UP, d0, d1, d2, 0.0D, 0.05D, 0.0D);
             }
         }
-    }
-
-    // ===== Дропы с сохранением содержимого =====
-    @Override
-    @SuppressWarnings("deprecation")
-    public List<ItemStack> getDrops(BlockState state, LootParams.Builder params) {
-        BlockEntity be = params.getOptionalParameter(LootContextParams.BLOCK_ENTITY);
-        if (be instanceof LowPressureSteamCondenserBlockEntity cond) {
-            ItemStack stack = new ItemStack(this);
-            stack.set(net.minecraft.core.component.DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.CustomData.of(cond.saveWithoutMetadata(params.getLevel().registryAccess())));
-            return Collections.singletonList(stack);
-        }
-        return super.getDrops(state, params);
     }
 
     @Override

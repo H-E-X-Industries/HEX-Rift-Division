@@ -1,7 +1,7 @@
 package com.trd.item.industrial.lighting;
 
 import com.trd.api.components.LampComponent;
-import com.trd.api.components.ModDataComponents;
+import com.trd.api.capabilities.ModDataComponents;
 import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;

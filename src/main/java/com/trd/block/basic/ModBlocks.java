@@ -1,18 +1,28 @@
 package com.trd.block.basic;
 
+import com.trd.api.tooltip.MachineTooltipHandler;
+import com.trd.block.basic.climate.AtmosphericScannerBlock;
+import com.trd.block.basic.climate.ElectricThermometerBlock;
+import com.trd.block.basic.climate.InsulationControllerBlock;
+import com.trd.block.basic.climate.MercuryThermometerBlock;
+import com.trd.block.basic.deco.ScorchedBasaltBlock;
+import com.trd.block.basic.deco.WasteGrassBlock;
+import com.trd.block.basic.deco.CraterBasaltBlock;
+import com.trd.block.basic.industrial.RedstoneRadioBlock;
+import com.trd.block.basic.industrial.conveyor.*;
 import com.trd.item.ModItems;
 import com.trd.main.MainRegistry;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
-import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
-import com.trd.api.rotation.ShaftDiameter;
-import com.trd.api.rotation.ShaftMaterial;
+import com.trd.api.industiral.rotation.ShaftDiameter;
+import com.trd.api.industiral.rotation.ShaftMaterial;
 import com.trd.multiblock.system.IMultiblockController;
 import com.trd.multiblock.system.MultiblockBlockItem;
 import java.util.function.Supplier;
@@ -84,11 +94,32 @@ public class ModBlocks {
             () -> new Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.DEEPSLATE).strength(1.5F, 6.0F).requiresCorrectToolForDrops()));
 
     public static final DeferredBlock<Block> CONGLOMERATE = registerBlock("conglomerate",
-            () -> new com.trd.block.basic.conglomerate.ConglomerateBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.STONE)
+            () -> new com.trd.block.basic.nature.conglomerate.ConglomerateBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.STONE)
                     .mapColor(net.minecraft.world.level.material.MapColor.STONE).strength(-1.0F, 3600000.0F).noOcclusion().isValidSpawn((state, getter, pos, entityType) -> false)));
     public static final DeferredBlock<Block> DEPLETED_CONGLOMERATE = registerBlock("depleted_conglomerate",
             () -> new Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.STONE)
                     .mapColor(net.minecraft.world.level.material.MapColor.STONE).strength(-1.0F, 3600000.0F).isValidSpawn((state, getter, pos, entityType) -> false)));
+
+    // Нефтяные породы и коллекторы
+    public static final DeferredBlock<Block> POROUS_OIL_STONE = registerBlock("porous_oil_stone",
+            () -> new com.trd.block.basic.nature.oil.OilReservoirBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.STONE)
+                    .mapColor(net.minecraft.world.level.material.MapColor.STONE).strength(1.5F, 6.0F).sound(net.minecraft.world.level.block.SoundType.STONE).requiresCorrectToolForDrops(),
+                    com.trd.api.nature.ore.oil.ReservoirType.POROUS_STONE));
+
+    public static final DeferredBlock<Block> DEEPSLATE_OIL_SHALE = registerBlock("deepslate_oil_shale",
+            () -> new com.trd.block.basic.nature.oil.OilReservoirBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.DEEPSLATE)
+                    .mapColor(net.minecraft.world.level.material.MapColor.DEEPSLATE).strength(3.0F, 6.0F).sound(net.minecraft.world.level.block.SoundType.DEEPSLATE).requiresCorrectToolForDrops(),
+                    com.trd.api.nature.ore.oil.ReservoirType.TIGHT_SHALE));
+
+    public static final DeferredBlock<Block> OIL_SAND = registerBlock("oil_sand",
+            () -> new com.trd.block.basic.nature.oil.OilReservoirBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.SAND)
+                    .mapColor(net.minecraft.world.level.material.MapColor.COLOR_BLACK).strength(0.5F).sound(net.minecraft.world.level.block.SoundType.SAND),
+                    com.trd.api.nature.ore.oil.ReservoirType.TAR_SANDS));
+
+    public static final DeferredBlock<Block> OIL_DIRT = registerBlock("oil_dirt",
+            () -> new com.trd.block.basic.nature.oil.OilReservoirBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.DIRT)
+                    .mapColor(net.minecraft.world.level.material.MapColor.COLOR_BLACK).strength(0.5F).sound(net.minecraft.world.level.block.SoundType.GRAVEL),
+                    com.trd.api.nature.ore.oil.ReservoirType.TAR_SANDS));
 
     public static java.util.List<DeferredBlock<Block>> BATTERY_BLOCKS = new java.util.ArrayList<>();
 
@@ -97,9 +128,9 @@ public class ModBlocks {
     public static final DeferredBlock<Block> CONVERTER_BLOCK = registerBlock("converter_block", () -> new com.trd.block.basic.industrial.energy.ConverterBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
     public static final DeferredBlock<Block> WIRE_COATED = registerBlock("wire_coated", () -> new com.trd.block.basic.industrial.energy.WireBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<Block> SWITCH = registerBlock("switch", () -> new com.trd.block.basic.industrial.energy.SwitchBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
-    public static final DeferredBlock<Block> CONNECTOR = registerBlock("connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.energy.ConnectorTier(16, 3, 0.03125f, 4, 6)));
-    public static final DeferredBlock<Block> MEDIUM_CONNECTOR = registerBlock("medium_connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.energy.ConnectorTier(32, 7, 0.035f, 6, 8)));
-    public static final DeferredBlock<Block> LARGE_CONNECTOR = registerBlock("large_connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.energy.ConnectorTier(200, 11, 0.055f, 8, 13)));
+    public static final DeferredBlock<Block> CONNECTOR = registerBlock("connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.industiral.energy.ConnectorTier(16, 3, 0.03125f, 4, 6)));
+    public static final DeferredBlock<Block> MEDIUM_CONNECTOR = registerBlock("medium_connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.industiral.energy.ConnectorTier(32, 7, 0.035f, 6, 8)));
+    public static final DeferredBlock<Block> LARGE_CONNECTOR = registerBlock("large_connector", () -> new com.trd.block.basic.industrial.energy.ConnectorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK), new com.trd.api.industiral.energy.ConnectorTier(200, 11, 0.055f, 8, 13)));
     public static final DeferredBlock<Block> PAINTABLE_WIRE = registerBlock("paintable_wire", () -> new com.trd.block.basic.industrial.energy.PaintableWireBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<Block> ELECTRO_FURNACE = registerBlock("electro_furnace", () -> new com.trd.block.basic.industrial.ElectricFurnaceBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
 
@@ -107,37 +138,43 @@ public class ModBlocks {
             () -> new com.trd.block.basic.industrial.MillstoneBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion()));
 
     // Fluid Barrels
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> CORRUPTED_BARREL = registerBlock("corrupted_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.fluids.system.BarrelTier.CORRUPTED, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAKING_BARREL = registerBlock("leaking_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.fluids.system.BarrelTier.LEAKING, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> IRON_BARREL = registerBlock("iron_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.fluids.system.BarrelTier.IRON, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> STEEL_BARREL = registerBlock("steel_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.fluids.system.BarrelTier.STEEL, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAD_BARREL = registerBlock("lead_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.fluids.system.BarrelTier.LEAD, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> CORRUPTED_BARREL = registerBlock("corrupted_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.industiral.fluids.system.BarrelTier.CORRUPTED, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAKING_BARREL = registerBlock("leaking_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.industiral.fluids.system.BarrelTier.LEAKING, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> IRON_BARREL = registerBlock("iron_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.industiral.fluids.system.BarrelTier.IRON, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> STEEL_BARREL = registerBlock("steel_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.industiral.fluids.system.BarrelTier.STEEL, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAD_BARREL = registerBlock("lead_barrel", () -> new com.trd.block.basic.industrial.fluids.FluidBarrelBlock(com.trd.api.industiral.fluids.system.BarrelTier.LEAD, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
     // Бочка без функционала: в отличие от остальных не хранит жидкость
     // и не имеет BlockEntity, это чисто декоративный блок.
     public static final DeferredBlock<net.minecraft.world.level.block.Block> DECO_BARREL = registerBlock("deco_barrel", () -> new net.minecraft.world.level.block.Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
 
     // Fluid Pipes
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> BRONZE_FLUID_PIPE = registerBlock("bronze_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> STEEL_FLUID_PIPE = registerBlock("steel_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.fluids.system.PipeTier.STEEL, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAD_FLUID_PIPE = registerBlock("lead_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.fluids.system.PipeTier.LEAD, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> TUNGSTEN_FLUID_PIPE = registerBlock("tungsten_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.fluids.system.PipeTier.TUNGSTEN, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
+    // Звук установки/разрушения как у фонаря (металлический) — раньше потерялся при порте (был STONE по умолчанию)
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> BRONZE_FLUID_PIPE = registerBlock("bronze_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().sound(net.minecraft.world.level.block.SoundType.LANTERN)));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> STEEL_FLUID_PIPE = registerBlock("steel_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.STEEL, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().sound(net.minecraft.world.level.block.SoundType.LANTERN)));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> LEAD_FLUID_PIPE = registerBlock("lead_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.LEAD, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().sound(net.minecraft.world.level.block.SoundType.LANTERN)));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> TUNGSTEN_FLUID_PIPE = registerBlock("tungsten_fluid_pipe", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.TUNGSTEN, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().sound(net.minecraft.world.level.block.SoundType.LANTERN)));
 
     // Conveyors
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR = registerBlock("conveyor", () -> new com.trd.block.basic.industrial.ConveyorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_ELEVATOR = registerBlock("conveyor_elevator", () -> new com.trd.block.basic.industrial.ConveyorElevatorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_VSTAVSHIK = registerBlock("conveyor_inserter", () -> new com.trd.block.basic.industrial.ConveyorInserterBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_IZVLEKATEL = registerBlock("conveyor_extractor", () -> new com.trd.block.basic.industrial.ConveyorExtractorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> SORTIROVSHIK = registerBlock("conveyor_sorter", () -> new com.trd.block.basic.industrial.SortirovshikBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR = registerBlock("conveyor", () -> new ConveyorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_ELEVATOR = registerBlock("conveyor_elevator", () -> new ConveyorElevatorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_VSTAVSHIK = registerBlock("conveyor_inserter", () -> new ConveyorInserterBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> CONVEYOR_IZVLEKATEL = registerBlock("conveyor_extractor", () -> new ConveyorExtractorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK)));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> SORTIROVSHIK = registerBlock("conveyor_sorter", () -> new SortirovshikBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
 
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> PIPE_SPOTS = BLOCKS.register("pipe_spots", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion().noCollission()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> PIPE_SPOTS = BLOCKS.register("pipe_spots", () -> new com.trd.block.basic.industrial.fluids.FluidPipeBlock(com.trd.api.industiral.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion().noCollission()));
     
     // Other Fluid Blocks
     public static final DeferredBlock<com.trd.block.basic.industrial.fluids.WaterPumpBlock> WATER_PUMP = registerMultiblock("water_pump", () -> new com.trd.block.basic.industrial.fluids.WaterPumpBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<net.minecraft.world.level.block.Block> VALVE = registerBlock("valve", () -> new com.trd.block.basic.industrial.fluids.ValveBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()));
     public static final DeferredBlock<net.minecraft.world.level.block.Block> LOW_PRESSURE_STEAM_CONDENSER = registerBlock("low_pressure_steam_condenser", () -> new com.trd.block.basic.industrial.fluids.LowPressureSteamCondenserBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).strength(0.5F, 6.0F).sound(net.minecraft.world.level.block.SoundType.STONE).requiresCorrectToolForDrops().noOcclusion()));
-    public static final DeferredBlock<net.minecraft.world.level.block.Block> PAINTABLE_PIPE = registerBlock("paintable_pipe", () -> new com.trd.block.basic.industrial.fluids.PaintablePipeBlock(com.trd.api.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<net.minecraft.world.level.block.Block> PAINTABLE_PIPE = registerBlock("paintable_pipe", () -> new com.trd.block.basic.industrial.fluids.PaintablePipeBlock(com.trd.api.industiral.fluids.system.PipeTier.BRONZE, net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
 
     // Power Plant & Multiblocks
+    public static final DeferredBlock<com.trd.multiblock.industrial.drilling.MudCrossBlock> MUD_CROSS = registerMultiblock("mud_cross", () -> new com.trd.multiblock.industrial.drilling.MudCrossBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<com.trd.multiblock.industrial.drilling.RotaryTableBlock> ROTARY_TABLE = registerMultiblock("rotary_table", () -> new com.trd.multiblock.industrial.drilling.RotaryTableBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<com.trd.multiblock.industrial.drilling.PipeDrumBlock> PIPE_DRUM = registerMultiblock("pipe_drum", () -> new com.trd.multiblock.industrial.drilling.PipeDrumBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<com.trd.multiblock.industrial.drilling.DrillPipeBlock> DRILL_PIPE = registerMultiblock("drill_pipe", () -> new com.trd.multiblock.industrial.drilling.DrillPipeBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<com.trd.multiblock.industrial.drilling.DerrickCollisionBlock> DERRICK_COLLISION = BLOCKS.register("derrick_collision", () -> new com.trd.multiblock.industrial.drilling.DerrickCollisionBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().strength(-1.0F, 3600000.0F).noOcclusion().dynamicShape().noLootTable()));
     public static final DeferredBlock<com.trd.multiblock.industrial.heaters.HeaterBlock> HEATER = registerMultiblock("heater", () -> new com.trd.multiblock.industrial.heaters.HeaterBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.boiler.BoilerBlock> BOILER = registerMultiblock("boiler", () -> new com.trd.multiblock.industrial.boiler.BoilerBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.steam_engine.SteamEngineBlock> STEAM_ENGINE = registerMultiblock("steam_engine", () -> new com.trd.multiblock.industrial.steam_engine.SteamEngineBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
@@ -239,10 +276,10 @@ public class ModBlocks {
                     .strength(1.5F, 6.0F).sound(net.minecraft.world.level.block.SoundType.NETHER_BRICKS).requiresCorrectToolForDrops().noOcclusion()));
 
     public static final DeferredBlock<Block> CASTING_POT = registerBlock("casting_pot",
-            () -> new com.trd.block.basic.industrial.casting.CastingPotBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion()));
+            () -> new com.trd.block.basic.industrial.casting.CastingPotBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.NETHER_BRICKS).noOcclusion()));
 
     public static final DeferredBlock<Block> CASTING_DESCENT = registerBlock("casting_descent",
-            () -> new com.trd.block.basic.industrial.casting.CastingDescentBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion()));
+            () -> new com.trd.block.basic.industrial.casting.CastingDescentBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.NETHER_BRICKS).noOcclusion()));
 
     public static final DeferredBlock<Block> DROBITEL = BLOCKS.register("ore_crusher",
             () -> new com.trd.multiblock.industrial.drobitel.DrobitelBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion().strength(3.0f, 10.0f)));
@@ -318,6 +355,12 @@ public class ModBlocks {
     public static final DeferredBlock<Block> CONCRETE_HAZARD_OLD = registerBlock("concrete_hazard_worn",
             () -> new Block(BlockBehaviour.Properties.of()
                     .strength(4.0F, 54.0F).sound(net.minecraft.world.level.block.SoundType.STONE).requiresCorrectToolForDrops()));
+
+    public static final DeferredBlock<Block> CONCRETE_HAZARD_BRIGHT = registerBlock("concrete_hazard_bright",
+            () -> new Block(BlockBehaviour.Properties.of()
+                    .strength(4.0F, 54.0F)
+                    .sound(SoundType.STONE)
+                    .requiresCorrectToolForDrops()));
 
     public static final DeferredBlock<Block> CONCRETE_TILE = registerBlock("concrete_tile",
             () -> new Block(BlockBehaviour.Properties.of()
@@ -628,6 +671,7 @@ public class ModBlocks {
                     .sound(net.minecraft.world.level.block.SoundType.STONE)
                     .requiresCorrectToolForDrops()
                     .noOcclusion()
+                    .noCollission()
                     .lightLevel(state -> 15)));
 
     // Невидимые блоки коллизии под лучом (ставятся BeamPlacerItem)
@@ -715,15 +759,15 @@ public class ModBlocks {
 
     // БЛОКИ УЛЬЯ
     public static final DeferredBlock<Block> DEPTH_WORM_NEST = registerBlock("depth_worm_nest",
-            () -> new com.trd.block.basic.necrosis.hive.DepthWormNestBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
+            () -> new com.trd.block.basic.nature.hive.DepthWormNestBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
     public static final DeferredBlock<Block> HIVE_SOIL = registerBlock("hive_soil",
-            () -> new com.trd.block.basic.necrosis.hive.HiveSoilBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
+            () -> new com.trd.block.basic.nature.hive.HiveSoilBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
     public static final DeferredBlock<Block> DEPTH_WORM_NEST_DEAD = registerBlock("depth_worm_nest_dead",
-            () -> new com.trd.block.basic.necrosis.hive.DepthWormNestBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
+            () -> new com.trd.block.basic.nature.hive.DepthWormNestBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
     public static final DeferredBlock<Block> HIVE_SOIL_DEAD = registerBlock("hive_soil_dead",
-            () -> new com.trd.block.basic.necrosis.hive.HiveSoilBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
+            () -> new com.trd.block.basic.nature.hive.HiveSoilBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.MUD).sound(net.minecraft.world.level.block.SoundType.MUD)));
     public static final DeferredBlock<Block> HIVE_ROOTS = registerBlock("hive_roots",
-            () -> new com.trd.block.basic.necrosis.hive.HiveRootsBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.SPORE_BLOSSOM).noCollission().instabreak()));
+            () -> new com.trd.block.basic.nature.hive.HiveRootsBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.SPORE_BLOSSOM).noCollission().instabreak()));
 
 
     // ДВЕРИ
@@ -761,9 +805,9 @@ public class ModBlocks {
                     .noOcclusion()));
 
     public static final DeferredBlock<Block> FIREBRICK_BLOCK = registerBlock("firebrick_block",
-            () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.STONE_BRICKS)));
+            () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.NETHER_BRICKS)));
     public static final DeferredBlock<Block> REINFORCEDBRICK_BLOCK = registerBlock("reinforcedbrick_block",
-            () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.STONE_BRICKS)));
+            () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.NETHER_BRICKS)));
     public static final DeferredBlock<net.minecraft.world.level.block.StairBlock> FIREBRICK_STAIRS = registerBlock("firebrick_stairs",
             () -> new net.minecraft.world.level.block.StairBlock(FIREBRICK_BLOCK.get().defaultBlockState(), BlockBehaviour.Properties.ofFullCopy(FIREBRICK_BLOCK.get())));
     public static final DeferredBlock<net.minecraft.world.level.block.StairBlock> REINFORCEDBRICK_STAIRS = registerBlock("reinforcedbrick_stairs",
@@ -772,15 +816,15 @@ public class ModBlocks {
             () -> new net.minecraft.world.level.block.SlabBlock(BlockBehaviour.Properties.ofFullCopy(FIREBRICK_BLOCK.get())));
     public static final DeferredBlock<net.minecraft.world.level.block.SlabBlock> REINFORCEDBRICK_SLAB = registerBlock("reinforcedbrick_slab",
             () -> new net.minecraft.world.level.block.SlabBlock(BlockBehaviour.Properties.ofFullCopy(REINFORCEDBRICK_BLOCK.get())));
-    public static final DeferredBlock<Block> SMALL_SMELTER = registerBlock("small_smelter",
-            () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion().strength(3.0f, 10.0f)));
+    public static final DeferredBlock<com.trd.block.basic.industrial.casting.SmallSmelterBlock> SMALL_SMELTER = registerBlock("small_smelter",
+            () -> new com.trd.block.basic.industrial.casting.SmallSmelterBlock(BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).noOcclusion().strength(3.0f, 10.0f)));
     public static final DeferredBlock<Block> DET_MINER = registerBlock("det_miner",
             () -> new com.trd.block.basic.weapons.explosives.DetMinerBlock(
                     BlockBehaviour.Properties.of().strength(0.5F, 6.0F)
                             .sound(net.minecraft.world.level.block.SoundType.STONE)
                             .requiresCorrectToolForDrops()));
     public static final DeferredBlock<Block> AVIABOMB_MINE = registerBlock("aviabomb_mine",
-            () -> new com.trd.block.basic.direction.SideOBlock(
+            () -> new com.trd.block.basic.deco.direction.SideOBlock(
                     BlockBehaviour.Properties.of().strength(2.0F, 6.0F).sound(net.minecraft.world.level.block.SoundType.STONE).requiresCorrectToolForDrops().noOcclusion()));
 
     // =======================================================
@@ -788,21 +832,21 @@ public class ModBlocks {
     // =======================================================
 
     public static final DeferredBlock<Block> REDSTONE_RADIO_TRANSMITTER = registerBlock("redstone_radio_transmitter",
-            () -> new com.trd.block.basic.redstone.RedstoneRadioBlock(
+            () -> new RedstoneRadioBlock(
                     BlockBehaviour.Properties.ofFullCopy(Blocks.REDSTONE_TORCH)
                             .noOcclusion()
                             .strength(0.0F)
                             .instabreak()
-                            .lightLevel(state -> state.getValue(com.trd.block.basic.redstone.RedstoneRadioBlock.POWERED) ? 7 : 0),
+                            .lightLevel(state -> state.getValue(RedstoneRadioBlock.POWERED) ? 7 : 0),
                     true));
 
     public static final DeferredBlock<Block> REDSTONE_RADIO_RECEIVER = registerBlock("redstone_radio_receiver",
-            () -> new com.trd.block.basic.redstone.RedstoneRadioBlock(
+            () -> new RedstoneRadioBlock(
                     BlockBehaviour.Properties.ofFullCopy(Blocks.REDSTONE_TORCH)
                             .noOcclusion()
                             .strength(0.0F)
                             .instabreak()
-                            .lightLevel(state -> state.getValue(com.trd.block.basic.redstone.RedstoneRadioBlock.POWERED) ? 7 : 0),
+                            .lightLevel(state -> state.getValue(RedstoneRadioBlock.POWERED) ? 7 : 0),
                     false));
 
     private static <T extends Block & IMultiblockController> DeferredBlock<T> registerMultiblock(String name, Supplier<T> block) {
@@ -851,6 +895,7 @@ public class ModBlocks {
                 CONCRETE_OLD, CONCRETE_OLD_STAIRS, CONCRETE_OLD_SLAB,
                 CONCRETE_HAZARD_NEW, CONCRETE_HAZARD_NEW_STAIRS, CONCRETE_HAZARD_NEW_SLAB,
                 CONCRETE_HAZARD_OLD, CONCRETE_HAZARD_OLD_STAIRS, CONCRETE_HAZARD_OLD_SLAB,
+                CONCRETE_HAZARD_BRIGHT,
                 CONCRETE_TILE, CONCRETE_TILE_STAIRS, CONCRETE_TILE_SLAB,
                 CONCRETE_TILE_ALT, CONCRETE_TILE_ALT_STAIRS, CONCRETE_TILE_ALT_SLAB,
                 CONCRETE_TILE_ALT_BLUE, CONCRETE_TILE_ALT_BLUE_STAIRS, CONCRETE_TILE_ALT_BLUE_SLAB,
@@ -913,22 +958,115 @@ public class ModBlocks {
             () -> new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.STONE)
                     .strength(5.0f, 30.0f).noOcclusion().requiresCorrectToolForDrops()));
 
+    // ═══════════════════════════════════════════════════════
+    // ИНТЕРАКТИВНЫЕ ТУЛТИПЫ (Shift — подробное описание)
+    // ═══════════════════════════════════════════════════════
+
+    /**
+     * Подробные описания блоков. Список повторяет 1.20.1: без записи здесь
+     * {@link MachineTooltipHandler} не знает ключ перевода и
+     * предмет-форма блока не показывает подсказку «Зажми Shift».
+     *
+     * <p>Блок, у которого есть отдельный предмет в {@link ModItems}, тоже
+     * регистрируется тут — {@code registerBlock} сам подхватит {@code asItem()}.
+     *
+     * <p>Резолв предмета ленивый, поэтому статический инициализатор не зависит
+     * от порядка регистрации блоков.
+     */
+    static {
+        // Металлургия
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(SMALL_SMELTER, "tooltip.trd.machine.small_smelter.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(BOILER, "tooltip.trd.machine.boiler.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(STEAM_ENGINE, "tooltip.trd.machine.steam_engine.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(MILLSTONE, "tooltip.trd.machine.millstone.desc");
+
+        // Обогащение
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(VISHELASHIVATEL, "tooltip.trd.machine.vishelashivatel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CASTING_POT, "tooltip.trd.machine.casting_pot.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CASTING_DESCENT, "tooltip.trd.machine.casting_descent.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CENTRIFUGE_MOTOR, "tooltip.trd.machine.centrifuge.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CENTRIFUGE_CONUS, "tooltip.trd.machine.centrifuge.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CENTRIFUGE_CYLINDER, "tooltip.trd.machine.centrifuge.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(STEEL_STORAGE, "tooltip.trd.machine.steel_storage.desc");
+
+        // Химия
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CHEMICAL_PLANT_REACTION_CHAMBER, "tooltip.trd.machine.reaction_chamber.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CHEMICAL_PLANT_PORT, "tooltip.trd.machine.chem_port.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CHEMICAL_PLANT_HEATER, "tooltip.trd.machine.chem_heater.desc");
+
+        // Кинетика
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(HAND_CRANK_BLOCK, "tooltip.trd.machine.hand_crank.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(BEARING_BLOCK, "tooltip.trd.machine.bearing.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(TACHOMETER, "tooltip.trd.machine.tachometer.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CLUTCH, "tooltip.trd.machine.clutch.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(MOTOR_ELECTRO, "tooltip.trd.machine.motor_electro.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(STANOK, "tooltip.trd.machine.stanok.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(STATOR_BLOCK, "tooltip.trd.machine.stator.desc");
+
+        // Электричество
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(MACHINE_BATTERY, "tooltip.trd.machine.machine_battery.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(SWITCH, "tooltip.trd.machine.switch.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CONVERTER_BLOCK, "tooltip.trd.machine.converter.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(LOW_PRESSURE_STEAM_CONDENSER, "tooltip.trd.machine.condenser.desc");
+
+        // Жидкости и топливо
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(WATER_PUMP, "tooltip.trd.machine.water_pump.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(VALVE, "tooltip.trd.machine.valve.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(FUEL_TANK_SMALL, "tooltip.trd.machine.fuel_tank.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(FUEL_TANK_BIG, "tooltip.trd.machine.fuel_tank.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CORRUPTED_BARREL, "tooltip.trd.machine.fluid_barrel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(LEAKING_BARREL, "tooltip.trd.machine.fluid_barrel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(IRON_BARREL, "tooltip.trd.machine.fluid_barrel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(STEEL_BARREL, "tooltip.trd.machine.fluid_barrel.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(LEAD_BARREL, "tooltip.trd.machine.fluid_barrel.desc");
+
+        // Соединители и кабель
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(CONNECTOR, "tooltip.trd.machine.connector.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(MEDIUM_CONNECTOR, "tooltip.trd.machine.connector.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(LARGE_CONNECTOR, "tooltip.trd.machine.connector.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(PAINTABLE_WIRE, "tooltip.trd.machine.paintable_wire.desc");
+
+        // Прочее
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(ELECTRO_FURNACE, "tooltip.trd.machine.electro_furnace.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(COCCER_OVEN, "tooltip.trd.machine.coccer_oven.desc");
+
+        // Бурение и добыча нефти
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(MUD_CROSS, "tooltip.trd.machine.mud_cross.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(ROTARY_TABLE, "tooltip.trd.machine.rotary_table.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(PIPE_DRUM, "tooltip.trd.machine.pipe_drum.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(DRILL_PIPE, "tooltip.trd.machine.drill_pipe.desc");
+    }
     // Климатическая система: контроллер термоизоляции помещений (Tier 1)
-    public static final DeferredBlock<com.trd.climate.block.InsulationControllerBlock> INSULATION_CONTROLLER =
+    public static final DeferredBlock<InsulationControllerBlock> INSULATION_CONTROLLER =
             registerBlock("insulation_controller",
-                    () -> new com.trd.climate.block.InsulationControllerBlock(
+                    () -> new InsulationControllerBlock(
                             BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).strength(3.5f).requiresCorrectToolForDrops()));
 
     // Климатическая система: атмосферный сканер герметичности помещений произвольной формы (Tier 2)
-    public static final DeferredBlock<com.trd.climate.block.AtmosphericScannerBlock> ATMOSPHERIC_SCANNER =
+    public static final DeferredBlock<AtmosphericScannerBlock> ATMOSPHERIC_SCANNER =
             registerBlock("atmospheric_scanner",
-                    () -> new com.trd.climate.block.AtmosphericScannerBlock(
+                    () -> new AtmosphericScannerBlock(
                             BlockBehaviour.Properties.ofFullCopy(Blocks.IRON_BLOCK).strength(3.5f).requiresCorrectToolForDrops()));
+
+    // Климатическая система: стационарный ртутный термометр (напольный/потолочный/настенный)
+    public static final DeferredBlock<MercuryThermometerBlock> THERMOMETER_MERC =
+            registerBlock("thermometer_merc",
+                    () -> new MercuryThermometerBlock(
+                            BlockBehaviour.Properties.of().strength(0.4f).sound(net.minecraft.world.level.block.SoundType.GLASS).noOcclusion()));
+
+    // Стационарный электронный термометр (блок): 3D-модель прибора с дисплеем,
+    // меряет температуру в точке установки и показывает её по центру экрана при наведении
+    public static final DeferredBlock<ElectricThermometerBlock> ELECTRIC_THERMOMETER_BLOCK =
+            registerBlock("electric_thermometer_block",
+                    () -> new ElectricThermometerBlock(
+                            BlockBehaviour.Properties.of().strength(0.4f).sound(SoundType.STONE).noOcclusion()));
 
     public static void register(net.neoforged.bus.api.IEventBus eventBus) {
         BLOCKS.register(eventBus);
 
-        ModItems.ITEMS.register("fuel_tank_big", () -> new com.trd.multiblock.system.FuelTankBlockItem(FUEL_TANK_BIG.get(), 2592000, new net.minecraft.world.item.Item.Properties()));
+        // Вместимость должна совпадать с BE: FuelTankBlockEntity.CAPACITY = 768_000
+        // (раньше тут было 2592000, и полная цистерна показывала ~30% заполнения).
+        ModItems.ITEMS.register("fuel_tank_big", () -> new com.trd.multiblock.system.FuelTankBlockItem(FUEL_TANK_BIG.get(), 768000, new net.minecraft.world.item.Item.Properties()));
         ModItems.ITEMS.register("fuel_tank_small", () -> new com.trd.multiblock.system.FuelTankBlockItem(FUEL_TANK_SMALL.get(), 288000, new net.minecraft.world.item.Item.Properties()));
 
         com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(TROMBONE, "tooltip.trd.machine.trombone.desc");

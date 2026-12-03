@@ -15,7 +15,6 @@ import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -31,7 +30,7 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
     }
 
     public MultiblockPartBlock(Properties properties) {
-        super(properties.strength(1.0f, 6.0f).noOcclusion());
+        super(properties.strength(1.0f, 6.0f).noOcclusion().dynamicShape());
         this.registerDefaultState(this.stateDefinition.any().setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, false));
     }
 
@@ -65,6 +64,20 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
             BlockState ctrlState = level.getBlockState(part.getControllerPos());
             if (ctrlState.getBlock() instanceof IMultiblockController controller) {
                 VoxelShape masterShape = ctrlState.getShape(level, part.getControllerPos(), context);
+                BlockPos offset = part.getControllerPos().subtract(pos);
+                return masterShape.move(offset.getX(), offset.getY(), offset.getZ());
+            }
+        }
+        return Shapes.block();
+    }
+
+    @Override
+    public VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        BlockEntity be = level.getBlockEntity(pos);
+        if (be instanceof IMultiblockPart part && part.getControllerPos() != null) {
+            BlockState ctrlState = level.getBlockState(part.getControllerPos());
+            if (ctrlState.getBlock() instanceof IMultiblockController) {
+                VoxelShape masterShape = ctrlState.getCollisionShape(level, part.getControllerPos(), context);
                 BlockPos offset = part.getControllerPos().subtract(pos);
                 return masterShape.move(offset.getX(), offset.getY(), offset.getZ());
             }
@@ -131,15 +144,12 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
                 if (be instanceof IMultiblockPart part && part.getControllerPos() != null) {
                     BlockPos ctrlPos = part.getControllerPos();
                     BlockState ctrlState = level.getBlockState(ctrlPos);
-                    
-                    if (ctrlState.getBlock() instanceof IMultiblockController controller) {
-                        ItemStack ctrlDrop = new ItemStack(ctrlState.getBlock());
-                        BlockEntity ctrlBe = level.getBlockEntity(ctrlPos);
 
-                        if (ctrlBe != null) {
-                            ctrlBe.saveToItem(ctrlDrop, level.registryAccess());
-                        }
-                        
+                    if (ctrlState.getBlock() instanceof IMultiblockController controller) {
+                        // Путём onRemove блок приходит при взрывах и программном разрушении:
+                        // дропаем ЧИСТЫЙ контроллер без состояния (сохраняют только ручная
+                        // поломка через playerWillDestroy у хранилищ и middle-click копия).
+                        ItemStack ctrlDrop = new ItemStack(ctrlState.getBlock());
                         Block.popResource(level, ctrlPos, ctrlDrop);
 
                         net.minecraft.core.Direction facing = ctrlState.hasProperty(HorizontalDirectionalBlock.FACING)
@@ -147,9 +157,9 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
                         
                         if (ctrlState.hasProperty(com.trd.block.basic.industrial.rotation.StatorBlock.AXIS)) {
                             net.minecraft.core.Direction.Axis axis = ctrlState.getValue(com.trd.block.basic.industrial.rotation.StatorBlock.AXIS);
-                            controller.getStructureHelper().destroyStructureStator(level, ctrlPos, facing, axis);
+                            controller.getStructureHelper(ctrlState).destroyStructureStator(level, ctrlPos, facing, axis);
                         } else {
-                            controller.getStructureHelper().destroyStructure(level, ctrlPos, facing);
+                            controller.getStructureHelper(ctrlState).destroyStructure(level, ctrlPos, facing);
                         }
                         level.removeBlock(ctrlPos, false);
                     }
@@ -160,9 +170,9 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
         if (blockChanged && !level.isClientSide) {
             level.invalidateCapabilities(pos);
             if (removedRole == PartRole.KINETIC_PORT) {
-                com.trd.api.rotation.KineticNetworkManager.get((net.minecraft.server.level.ServerLevel) level).updateNetworkAfterRemove(pos);
+                com.trd.api.industiral.rotation.KineticNetworkManager.get((net.minecraft.server.level.ServerLevel) level).updateNetworkAfterRemove(pos);
             } else if (removedRole == PartRole.ENERGY_CONNECTOR || removedRole == PartRole.UNIVERSAL_CONNECTOR) {
-                com.trd.api.energy.EnergyNetworkManager.get((net.minecraft.server.level.ServerLevel) level).removeNode(pos);
+                com.trd.api.industiral.energy.EnergyNetworkManager.get((net.minecraft.server.level.ServerLevel) level).removeNode(pos);
             }
             level.updateNeighborsAt(pos, state.getBlock());
         }
@@ -173,32 +183,35 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
     public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
         if (!level.isClientSide) {
             BlockEntity be = level.getBlockEntity(pos);
-            System.out.println("TEST DESTROY: be=" + be + " at " + pos);
-            if (be instanceof IMultiblockPart part) {
-                System.out.println("TEST DESTROY: part.getControllerPos()=" + part.getControllerPos());
-            }
             if (be instanceof IMultiblockPart part && part.getControllerPos() != null) {
                 BlockPos ctrlPos = part.getControllerPos();
                 BlockState ctrlState = level.getBlockState(ctrlPos);
                 if (ctrlState.getBlock() instanceof IMultiblockController controller) {
+                    BlockEntity ctrlBe = level.getBlockEntity(ctrlPos);
                     if (!player.isCreative()) {
                         ItemStack ctrlDrop = new ItemStack(ctrlState.getBlock());
-                        BlockEntity ctrlBe = level.getBlockEntity(ctrlPos);
 
-                        if (ctrlBe != null) {
+                        // Состояние при ручной поломке сохраняют только хранилища
+                        // (топливные цистерны и прочие BE на базе бочки жидкости).
+                        // Процессуальные станки (бойлер, плавильня, паровая машина)
+                        // всегда падают чистыми: их температура/танки не должны
+                        // «переноситься» вместе с предметом.
+                        if (ctrlBe != null && keepsStateOnDrop(ctrlBe)) {
                             ctrlBe.saveToItem(ctrlDrop, level.registryAccess());
                         }
 
                         Block.popResource(level, ctrlPos, ctrlDrop);
+                    } else if (ctrlBe instanceof com.trd.multiblock.industrial.drilling.RotaryTableBlockEntity rotaryBe) {
+                        rotaryBe.markBrokenInCreative();
                     }
 
                     net.minecraft.core.Direction facing = ctrlState.hasProperty(HorizontalDirectionalBlock.FACING)
                             ? ctrlState.getValue(HorizontalDirectionalBlock.FACING) : net.minecraft.core.Direction.NORTH;
                     if (ctrlState.hasProperty(com.trd.block.basic.industrial.rotation.StatorBlock.AXIS)) {
                         net.minecraft.core.Direction.Axis axis = ctrlState.getValue(com.trd.block.basic.industrial.rotation.StatorBlock.AXIS);
-                        controller.getStructureHelper().destroyStructureStator(level, ctrlPos, facing, axis);
+                        controller.getStructureHelper(ctrlState).destroyStructureStator(level, ctrlPos, facing, axis);
                     } else {
-                        controller.getStructureHelper().destroyStructure(level, ctrlPos, facing);
+                        controller.getStructureHelper(ctrlState).destroyStructure(level, ctrlPos, facing);
                     }
                     level.removeBlock(ctrlPos, false);
                 }
@@ -217,7 +230,8 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
                 ItemStack ctrlDrop = new ItemStack(ctrlState.getBlock());
                 BlockEntity ctrlBe = level.getBlockEntity(ctrlPos);
 
-                if (ctrlBe != null) {
+                // Копирование (middle-click) с содержимым — только у хранилищ
+                if (ctrlBe != null && keepsStateOnDrop(ctrlBe)) {
                     ctrlBe.saveToItem(ctrlDrop, level.registryAccess());
                 }
 
@@ -225,6 +239,14 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
             }
         }
         return super.getCloneItemStack(level, pos, state);
+    }
+
+    /**
+     * Хранилища (BE на базе бочки жидкости: топливные цистерны и т.п.) переносят
+     * содержимое в дропнутый предмет; станки-процессуальные машины — нет.
+     */
+    private static boolean keepsStateOnDrop(BlockEntity be) {
+        return be instanceof com.trd.block.entity.industrial.fluids.FluidBarrelBlockEntity;
     }
 
     @Override

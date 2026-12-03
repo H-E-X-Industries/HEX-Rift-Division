@@ -97,11 +97,37 @@ public class ModBlockLootTableProvider extends net.minecraft.data.loot.BlockLoot
         exceptions.add(ModBlocks.FLUORESCENT_LAMP.get());
         exceptions.add(ModBlocks.LED_LAMP.get());
 
+        // Нефтеносные блоки и породы: при разрушении игроком ничего не дропают (нужна буровая вышка или отбор проб)
+        this.add(ModBlocks.POROUS_OIL_STONE.get(), noDrop());
+        this.add(ModBlocks.DEEPSLATE_OIL_SHALE.get(), noDrop());
+        this.add(ModBlocks.OIL_SAND.get(), noDrop());
+        this.add(ModBlocks.OIL_DIRT.get(), noDrop());
+        exceptions.add(ModBlocks.POROUS_OIL_STONE.get());
+        exceptions.add(ModBlocks.DEEPSLATE_OIL_SHALE.get());
+        exceptions.add(ModBlocks.OIL_SAND.get());
+        exceptions.add(ModBlocks.OIL_DIRT.get());
+
+        // Обугленное бревно: в 1.20.1 провайдер содержал charcoal+Silk Touch, НО закоммиченный
+        // вывод датагена был простым dropSelf, и ForgeGradle 1.20.1 по умолчанию включал
+        // src/generated/resources в ресурсы — то есть в игре отдавался именно простой дроп.
+        // Поэтому WASTE_LOG НЕ добавляется в exceptions и уходит в общий dropSelf ниже:
+        // так датаген даёт ровно ту таблицу, которую 1.20.1 реально отдавал в игре.
+        // Чтобы вернуть charcoal-поведение из исходника провайдера 1.20.1, раскомментируй блок
+        // ниже — тогда бревно начнёт рассыпаться в 1-3 угля (с Silk Touch — само бревно).
+        /*
+        this.add(ModBlocks.WASTE_LOG.get(), createSilkTouchDispatchTable(ModBlocks.WASTE_LOG.get(),
+                this.applyExplosionDecay(ModBlocks.WASTE_LOG.get(),
+                        LootItem.lootTableItem(Items.CHARCOAL)
+                                .apply(SetItemCountFunction.setCount(UniformGenerator.between(1.0F, 3.0F)))
+                                .apply(ApplyBonusCount.addOreBonusCount(fortune)))));
+        exceptions.add(ModBlocks.WASTE_LOG.get());
+        */
+
         // --- ДЕФОЛТ ДЛЯ ВСЕХ ОСТАЛЬНЫХ БЛОКОВ ---
         for (DeferredHolder<Block, ? extends Block> entry : ModBlocks.BLOCKS.getEntries()) {
             Block block = entry.get();
             if (exceptions.contains(block)) continue;
-            if (block == ModBlocks.BEAM_COLLISION.get() || block == ModBlocks.MULTIBLOCK_PART.get() || block == ModBlocks.PIPE_SPOTS.get()) continue;
+            if (block == ModBlocks.BEAM_COLLISION.get() || block == ModBlocks.DERRICK_COLLISION.get() || block == ModBlocks.MULTIBLOCK_PART.get() || block == ModBlocks.PIPE_SPOTS.get()) continue;
 
             if (block instanceof net.minecraft.world.level.block.DoorBlock) {
                 this.add(block, this::createDoorTable);
@@ -168,7 +194,7 @@ public class ModBlockLootTableProvider extends net.minecraft.data.loot.BlockLoot
     protected Iterable<Block> getKnownBlocks() {
         return ModBlocks.BLOCKS.getEntries().stream()
                 .map(DeferredHolder::get)
-                .filter(block -> block != ModBlocks.BEAM_COLLISION.get() && block != ModBlocks.MULTIBLOCK_PART.get() && block != ModBlocks.PIPE_SPOTS.get())
+                .filter(block -> block != ModBlocks.BEAM_COLLISION.get() && block != ModBlocks.DERRICK_COLLISION.get() && block != ModBlocks.MULTIBLOCK_PART.get() && block != ModBlocks.PIPE_SPOTS.get())
                 .collect(Collectors.toList());
     }
 }

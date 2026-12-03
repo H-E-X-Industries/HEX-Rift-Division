@@ -1,7 +1,7 @@
 package com.trd.multiblock.industrial.vishelashivatel;
 
 import com.mojang.serialization.MapCodec;
-import com.trd.api.rotation.KineticNetworkManager;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
 import com.trd.block.basic.ModBlocks;
 import com.trd.block.basic.industrial.rotation.ShaftBlock;
 import com.trd.block.entity.ModBlockEntities;
@@ -12,7 +12,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -54,7 +53,7 @@ public class VishelashivatelBlock extends BaseEntityBlock implements IMultiblock
     public static final MapCodec<VishelashivatelBlock> CODEC = simpleCodec(VishelashivatelBlock::new);
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
 
-    private static MultiblockStructureHelper helper;
+    private static volatile MultiblockStructureHelper helper;
 
     public VishelashivatelBlock(Properties properties) {
         super(properties.noOcclusion().strength(3.0f, 10.0f));

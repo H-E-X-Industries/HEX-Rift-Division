@@ -1,7 +1,7 @@
 package com.trd.block.basic.industrial.lighting;
 
 import com.mojang.serialization.MapCodec;
-import com.trd.api.energy.EnergyNetworkManager;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
 import com.trd.block.basic.industrial.energy.WireBlock;
 import com.trd.block.entity.industrial.lighting.FloodlightBlockEntity;
 import net.minecraft.core.BlockPos;

@@ -100,7 +100,10 @@ neoForge {
         }
         configureEach {
             systemProperty 'forge.logging.markers', 'REGISTRIES'
-            logLevel = org.slf4j.event.Level.DEBUG
+            // DEBUG на всех ранах заливал лог демона mixin-строками (6 МБ за сессию):
+            // демон задыхался и умирал прямо при открытии мира. Оставляем INFO,
+            // подробности при необходимости включаются конкретным run'ом.
+            logLevel = org.slf4j.event.Level.INFO
         }
     }
 
@@ -122,14 +125,17 @@ dependencies {
     // 2. TerraBlender (NeoForge 1.21.1)
     implementation "com.github.glitchfiend:TerraBlender-neoforge:1.21.1-4.1.0.8"
 
-    // 3. Flywheel (NeoForge 1.21.1) - compileOnly as HexRender provides it via jarJar
-    compileOnly "dev.engine-room.flywheel:flywheel-neoforge-1.21.1:1.0.6-44"
+    // 3. Flywheel (NeoForge 1.21.1)
+    implementation "dev.engine-room.flywheel:flywheel-neoforge-1.21.1:1.0.6-44"
+    jarJar("dev.engine-room.flywheel:flywheel-neoforge-1.21.1:1.0.6-44") {
+        transitive = false
+    }
 
     // 4. HexRender (bundled via Jar-in-Jar)
-    implementation name: 'hexrender', version: '1.0.0'
+    implementation name: 'hexrender', version: '2.0.0'
     jarJar(name: 'hexrender') {
         version {
-            strictly '[1.0.0, 2.0.0)'
+            strictly '[2.0.0, 3.0.0)'
         }
     }
 

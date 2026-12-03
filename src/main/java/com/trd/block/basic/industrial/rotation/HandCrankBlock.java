@@ -1,7 +1,7 @@
 package com.trd.block.basic.industrial.rotation;
 
 import com.mojang.serialization.MapCodec;
-import com.trd.api.rotation.KineticNetworkManager;
+import com.trd.api.industiral.rotation.KineticNetworkManager;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.rotation.HandCrankBlockEntity;
 import net.minecraft.ChatFormatting;
@@ -46,6 +46,57 @@ public class HandCrankBlock extends BaseEntityBlock {
         this.registerDefaultState(this.stateDefinition.any().setValue(FACING, Direction.NORTH));
     }
 
+    /**
+     * Ручной привод должен опираться на блок со стороны своего привода (FACING.getOpposite()).
+     * Если опору сломали — привод отваливается и разбивается.
+     */
+    @Override
+    public void neighborChanged(BlockState state, Level level, BlockPos pos, Block block, BlockPos fromPos, boolean isMoving) {
+        super.neighborChanged(state, level, pos, block, fromPos, isMoving);
+        if (!level.isClientSide) {
+            Direction mountDir = state.getValue(FACING).getOpposite();
+            if (!isMounted(level, pos, mountDir)) {
+                level.destroyBlock(pos, true);
+            }
+        }
+    }
+
+    @Override
+    public boolean canSurvive(BlockState state, net.minecraft.world.level.LevelReader level, BlockPos pos) {
+        Direction mountDir = state.getValue(FACING).getOpposite();
+        return isMounted(level, pos, mountDir);
+    }
+
+    @Override
+    public BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
+                                  net.minecraft.world.level.LevelAccessor level, BlockPos currentPos, BlockPos neighborPos) {
+        Direction mountDir = state.getValue(FACING).getOpposite();
+        if (direction == mountDir && !canSurvive(state, level, currentPos)) {
+            return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        }
+        return super.updateShape(state, direction, neighborState, level, currentPos, neighborPos);
+    }
+
+    private static boolean isMounted(net.minecraft.world.level.LevelReader level, BlockPos pos, Direction mountDir) {
+        BlockPos mountPos = pos.relative(mountDir);
+        BlockState mountState = level.getBlockState(mountPos);
+        if (mountState.getBlock() instanceof HandCrankBlock) {
+            return false;
+        }
+        // Стандартные опоры (подшипник, муфта, мотор, кран, кинетические порты мультиблоков)
+        if (ShaftBlock.isSupportBlock(level, mountPos, mountDir)) {
+            return true;
+        }
+        // Лёгкий вал того же направления, на который привод может механически соединиться
+        if (mountState.getBlock() instanceof ShaftBlock shaft
+                && shaft.getDiameter() == com.trd.api.industiral.rotation.ShaftDiameter.LIGHT
+                && mountState.hasProperty(ShaftBlock.FACING)
+                && mountState.getValue(ShaftBlock.FACING).getAxis() == mountDir.getAxis()) {
+            return true;
+        }
+        return false;
+    }
+
     public HandCrankBlock() {
         this(Properties.of().mapColor(MapColor.METAL).strength(2.0f).sound(SoundType.METAL).noOcclusion());
     }
@@ -68,7 +119,13 @@ public class HandCrankBlock extends BaseEntityBlock {
     @Nullable
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
-        return this.defaultBlockState().setValue(FACING, context.getNearestLookingDirection().getOpposite());
+        Direction clickedFace = context.getClickedFace();
+        Direction facing = clickedFace;
+        Direction mountDir = facing.getOpposite();
+        if (isMounted(context.getLevel(), context.getClickedPos(), mountDir)) {
+            return this.defaultBlockState().setValue(FACING, facing);
+        }
+        return null;
     }
 
     @Nullable

@@ -1,7 +1,8 @@
 package com.trd.block.entity.industrial.energy;
 
-import com.trd.api.energy.IEnergyConnector;
-import com.trd.api.energy.IEnergyReceiver;
+import com.trd.api.nature.climate.system.IHeatSource;
+import com.trd.api.industiral.energy.IEnergyConnector;
+import com.trd.api.industiral.energy.IEnergyReceiver;
 import com.trd.block.basic.industrial.ElectricFurnaceBlock;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.item.industrial.energy.EnergyCellItem;
@@ -27,7 +28,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Optional;
 
-public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyReceiver, IEnergyConnector {
+public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyReceiver, IEnergyConnector, IHeatSource {
 
     public static final long MAX_ENERGY = 10_000L;
     public static final long RECEIVE_SPEED = 1_000L;
@@ -124,7 +125,7 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
     public void onLoad() {
         super.onLoad();
         if (level instanceof ServerLevel serverLevel) {
-            com.trd.api.energy.EnergyNetworkManager.get(serverLevel).refreshNode(getBlockPos());
+            com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).refreshNode(getBlockPos());
         }
     }
 
@@ -133,7 +134,7 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
         super.setRemoved();
         if (level instanceof ServerLevel serverLevel) {
             serverLevel.invalidateCapabilities(getBlockPos());
-            com.trd.api.energy.EnergyNetworkManager.get(serverLevel).removeNode(getBlockPos());
+            com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).removeNode(getBlockPos());
         }
     }
 
@@ -141,7 +142,7 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
     public void onChunkUnloaded() {
         super.onChunkUnloaded();
         if (level != null && !level.isClientSide) {
-            com.trd.api.energy.EnergyNetworkManager.get((ServerLevel) level).removeNode(getBlockPos());
+            com.trd.api.industiral.energy.EnergyNetworkManager.get((ServerLevel) level).removeNode(getBlockPos());
         }
     }
 
@@ -188,6 +189,22 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
     }
 
     public ItemStackHandler getItemHandler() { return itemHandler; }
+
+    // ===================== IHeatSource =====================
+
+    @Override
+    public String getHeatSourceId() { return "trd:electro_furnace"; }
+
+    /** Температурной шкалы нет: «горит» по состоянию LIT (реестр трактует 1.0 как полную мощность). */
+    @Override
+    public float getSourceTemperature() {
+        return getBlockState().getValue(ElectricFurnaceBlock.LIT) ? 1.0f : 0.0f;
+    }
+
+    @Override
+    public boolean isHeatActive() {
+        return getBlockState().getValue(ElectricFurnaceBlock.LIT);
+    }
 
     // ===================== TICK =====================
 
@@ -382,7 +399,11 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
         @Override public boolean isItemValid(int index, ItemStack stack) { return false; }
     }
 
-    /** Умная вставка: батареи → слот 2, всё остальное → слот 0. Извлечение невозможно. */
+    /**
+     * Автоматизация печи со стороны: вставка (вход/батареи) + извлечение.
+     * Задача: извлекатель забирает ВСЁ, кроме входного слота и заряженных аккумуляторов.
+     * Виртуальные слоты: 0=вход(real 0), 1=батарея(real 2), 2=выход(real 1).
+     */
     private class SmartInputHandler implements net.neoforged.neoforge.items.IItemHandler {
         private final ItemStackHandler wrapped;
 
@@ -390,12 +411,19 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
             this.wrapped = wrapped;
         }
 
-        @Override public int getSlots() { return 2; } // виртуальные слоты: 0=вход, 1=батарея
+        @Override public int getSlots() { return 3; } // виртуальные слоты: 0=вход, 1=батарея, 2=выход
+
+        private int virtualToReal(int index) {
+            return switch (index) {
+                case 1 -> 2;  // батарея
+                case 2 -> 1;  // выход
+                default -> 0; // вход
+            };
+        }
 
         @Override
         public ItemStack getStackInSlot(int index) {
-            int realSlot = (index == 1) ? 2 : 0;
-            return wrapped.getStackInSlot(realSlot);
+            return wrapped.getStackInSlot(virtualToReal(index));
         }
 
         @Override
@@ -418,31 +446,45 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
                 return wrapped.insertItem(2, stack, simulate);
             }
 
+            // В выходной слот класть нельзя никогда
+            if (index == 2) {
+                return isBattery ? wrapped.insertItem(2, stack, simulate) : wrapped.insertItem(0, stack, simulate);
+            }
+
             return wrapped.insertItem(targetSlot, stack, simulate);
         }
 
         @Override
         public ItemStack extractItem(int index, int amount, boolean simulate) {
-            return ItemStack.EMPTY; // через боковые стороны нельзя забирать
+            int realSlot = virtualToReal(index);
+            // Входной слот (0) не забираем — оттуда предметы только расходуются
+            if (realSlot == 0) return ItemStack.EMPTY;
+            // Заряженный аккумулятор не забираем
+            if (realSlot == 2 && hasStoredEnergy(wrapped.getStackInSlot(2))) return ItemStack.EMPTY;
+            return wrapped.extractItem(realSlot, amount, simulate);
         }
 
         @Override
         public int getSlotLimit(int index) {
-            int realSlot = (index == 1) ? 2 : 0;
-            return wrapped.getSlotLimit(realSlot);
+            return wrapped.getSlotLimit(virtualToReal(index));
         }
 
         @Override
         public boolean isItemValid(int index, ItemStack stack) {
-            if (index == 1) { // батарейный виртуальный слот
-                return stack.getCapability(net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.ITEM) != null
-                        || stack.getItem() instanceof ModBatteryItem
-                        || stack.getItem() instanceof EnergyCellItem;
-            }
-            // входной виртуальный слот — всё кроме батарей
-            return !(stack.getCapability(net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.ITEM) != null
+            boolean isBattery = stack.getCapability(net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.ITEM) != null
                     || stack.getItem() instanceof ModBatteryItem
-                    || stack.getItem() instanceof EnergyCellItem);
+                    || stack.getItem() instanceof EnergyCellItem;
+            // Выходной виртуальный слот (2) — вставка запрещена
+            if (index == 2) return false;
+            if (index == 1) return isBattery; // батарейный виртуальный слот
+            return !isBattery; // входной виртуальный слот — всё кроме батарей
         }
+    }
+
+    /** Есть ли в предмете извлекаемая энергия (не отдаём такие аккумуляторы автоматике). */
+    private static boolean hasStoredEnergy(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        IEnergyStorage storage = stack.getCapability(net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.ITEM);
+        return storage != null && storage.canExtract() && storage.getEnergyStored() > 0;
     }
 }

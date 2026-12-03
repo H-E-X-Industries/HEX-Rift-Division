@@ -1,8 +1,8 @@
 package com.trd.block.basic.industrial.lighting;
 
 import com.trd.api.components.LampComponent;
-import com.trd.api.components.ModDataComponents;
-import com.trd.api.energy.EnergyNetworkManager;
+import com.trd.api.capabilities.ModDataComponents;
+import com.trd.api.industiral.energy.EnergyNetworkManager;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity;
 import com.trd.item.industrial.lighting.LinearTubeItem;

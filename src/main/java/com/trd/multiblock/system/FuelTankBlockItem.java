@@ -1,16 +1,22 @@
 package com.trd.multiblock.system;
 
-import com.trd.api.fluids.system.FluidInfoHelper;
+import com.trd.api.capabilities.ModDataComponents;
+import com.trd.api.industiral.fluids.system.FluidInfoHelper;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.component.DataComponents;
+
+import java.util.List;
 
 public class FuelTankBlockItem extends MultiblockBlockItem {
 
@@ -26,12 +32,37 @@ public class FuelTankBlockItem extends MultiblockBlockItem {
             return FluidStack.EMPTY;
         }
         CompoundTag be = stack.get(DataComponents.BLOCK_ENTITY_DATA).copyTag();
-        String name = be.getString("FluidName");
-        int amount = be.getInt("Amount");
-        if (name.isEmpty() || name.equals("minecraft:empty") || amount <= 0) return FluidStack.EMPTY;
-        Fluid fluid = BuiltInRegistries.FLUID.get(ResourceLocation.parse(name));
-        if (fluid == null || fluid == Fluids.EMPTY) return FluidStack.EMPTY;
-        return new FluidStack(fluid, amount);
+        // NeoForge 1.21.1 сохраняет FluidTank как {"Fluid":{"id":...,"amount":...}},
+        // ключи FluidName/Amount существовали только в 1.20.x.
+        if (be.contains("Fluid")) {
+            CompoundTag fluid = be.getCompound("Fluid");
+            if (!fluid.isEmpty()) {
+                String name = fluid.getString("id");
+                int amount = fluid.getInt("amount");
+                if (!name.isEmpty() && !name.equals("minecraft:empty") && amount > 0) {
+                    Fluid f = BuiltInRegistries.FLUID.get(ResourceLocation.parse(name));
+                    if (f != null && f != Fluids.EMPTY) {
+                        FluidStack res = new FluidStack(f, amount);
+                        ModDataComponents.WellheadFluidData data = FluidInfoHelper.parseWellheadDataFromFluidTag(fluid);
+                        if (data != null) {
+                            res.set(ModDataComponents.WELLHEAD_FLUID_DATA.get(), data);
+                        }
+                        return res;
+                    }
+                }
+            }
+        }
+        // Ассемблерный фолбэк: FluidStack.parseOptional на всякий случай не нужен,
+        // но поддержим и старый формат для совместимости уже созданных предметов.
+        String legacyName = be.getString("FluidName");
+        int legacyAmount = be.getInt("Amount");
+        if (!legacyName.isEmpty() && !legacyName.equals("minecraft:empty") && legacyAmount > 0) {
+            Fluid legacyFluid = BuiltInRegistries.FLUID.get(ResourceLocation.parse(legacyName));
+            if (legacyFluid != null && legacyFluid != Fluids.EMPTY) {
+                return new FluidStack(legacyFluid, legacyAmount);
+            }
+        }
+        return FluidStack.EMPTY;
     }
 
     @Override
@@ -51,4 +82,20 @@ public class FuelTankBlockItem extends MultiblockBlockItem {
     }
 
     public int getCapacity() { return capacity; }
+
+    @Override
+    public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        super.appendHoverText(stack, context, tooltip, flag);
+        FluidStack fluid = readFluid(stack);
+        if (!fluid.isEmpty()) {
+            int color = FluidInfoHelper.getRgbColor(fluid);
+            tooltip.add(Component.literal("")
+                    .append(FluidInfoHelper.getDisplayName(fluid))
+                    .append(Component.literal(": " + fluid.getAmount() + " / " + capacity + " mB"))
+                    .withStyle(style -> style.withColor(color)));
+            FluidInfoHelper.appendWellheadFluidTooltip(fluid, tooltip);
+        } else {
+            tooltip.add(Component.translatable("tooltip.trd.fluid_barrel.empty").withStyle(ChatFormatting.GRAY));
+        }
+    }
 }

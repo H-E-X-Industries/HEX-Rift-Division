@@ -96,6 +96,7 @@ public class ModBlockTagProvider extends BlockTagsProvider {
             ModBlocks.CONCRETE_HAZARD_OLD.get(),
             ModBlocks.CONCRETE_HAZARD_OLD_SLAB.get(),
             ModBlocks.CONCRETE_HAZARD_OLD_STAIRS.get(),
+            ModBlocks.CONCRETE_HAZARD_BRIGHT.get(),
             ModBlocks.CONCRETE_TILE.get(),
             ModBlocks.CONCRETE_TILE_SLAB.get(),
             ModBlocks.CONCRETE_TILE_STAIRS.get(),
@@ -145,7 +146,11 @@ public class ModBlockTagProvider extends BlockTagsProvider {
             ModBlocks.BEARING_BLOCK.get(),
             ModBlocks.CLUTCH.get(),
             ModBlocks.MOTOR_ELECTRO.get(),
-            ModBlocks.TACHOMETER.get()
+            ModBlocks.TACHOMETER.get(),
+            ModBlocks.MUD_CROSS.get(),
+            ModBlocks.ROTARY_TABLE.get(),
+            ModBlocks.PIPE_DRUM.get(),
+            ModBlocks.DRILL_PIPE.get()
     );
 
     public ModBlockTagProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> lookupProvider,
@@ -163,6 +168,7 @@ public class ModBlockTagProvider extends BlockTagsProvider {
         // incorrectBlocksForDrops ссылается на incorrect_for_netherite_tool.
         var netheriteTag = tag(BlockTags.INCORRECT_FOR_NETHERITE_TOOL);
         var axeTag = tag(BlockTags.MINEABLE_WITH_AXE);
+        tag(BlockTags.MINEABLE_WITH_SHOVEL).add(ModBlocks.OIL_SAND.get(), ModBlocks.OIL_DIRT.get());
 
         // Дефолт — каменная кирка. Исключения проверяются здесь, а не через
         // TagBuilder#remove: в формате тега {replace, values} записи удаления нет,
@@ -176,6 +182,14 @@ public class ModBlockTagProvider extends BlockTagsProvider {
             }
 
             if (block instanceof net.minecraft.world.level.block.TorchBlock) {
+                return;
+            }
+
+            if (block == ModBlocks.DERRICK_COLLISION.get()) {
+                return;
+            }
+
+            if (block == ModBlocks.OIL_SAND.get() || block == ModBlocks.OIL_DIRT.get()) {
                 return;
             }
 

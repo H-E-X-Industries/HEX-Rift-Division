@@ -1,9 +1,9 @@
 package com.trd.client.overlay.gui;
 
-import com.trd.api.fluids.ModFluids;
+import com.trd.api.industiral.fluids.ModFluids;
 import com.trd.main.MainRegistry;
 import com.trd.menu.industrial.ChemicalPlantPortMenu;
-import com.trd.network.packet.chemistry.UpdatePortModePacket;
+import com.trd.network.packet.industrial.chemistry.UpdatePortModePacket;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -72,6 +72,7 @@ public class GUIChemicalPlantPort extends AbstractContainerScreen<ChemicalPlantP
                 fluidName = fluidName.withStyle(Style.EMPTY.withColor(TextColor.fromRgb(tintColor)));
                 tooltip.add(fluidName);
                 tooltip.add(Component.translatable("gui.trd.fluid_barrel.amount", fluid.getAmount(), 8000).withStyle(ChatFormatting.GRAY));
+                com.trd.api.industiral.fluids.system.FluidInfoHelper.appendWellheadFluidTooltip(fluid, tooltip);
             } else {
                 tooltip.add(Component.translatable("gui.trd.chemistry.empty").withStyle(ChatFormatting.GRAY));
             }
@@ -87,6 +88,7 @@ public class GUIChemicalPlantPort extends AbstractContainerScreen<ChemicalPlantP
                 fluidName = fluidName.withStyle(Style.EMPTY.withColor(TextColor.fromRgb(tintColor)));
                 tooltip.add(fluidName);
                 tooltip.add(Component.translatable("gui.trd.fluid_barrel.amount", fluid.getAmount(), 8000).withStyle(ChatFormatting.GRAY));
+                com.trd.api.industiral.fluids.system.FluidInfoHelper.appendWellheadFluidTooltip(fluid, tooltip);
             } else {
                 tooltip.add(Component.translatable("gui.trd.chemistry.empty").withStyle(ChatFormatting.GRAY));
             }

@@ -1,7 +1,7 @@
 package com.trd.block.basic.industrial.lighting;
 
 import com.trd.api.components.LampComponent;
-import com.trd.api.components.ModDataComponents;
+import com.trd.api.capabilities.ModDataComponents;
 import com.trd.item.ModItems;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;

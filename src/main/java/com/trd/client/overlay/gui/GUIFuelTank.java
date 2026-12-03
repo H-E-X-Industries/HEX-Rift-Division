@@ -1,6 +1,6 @@
 package com.trd.client.overlay.gui;
 
-import com.trd.api.fluids.ModFluids;
+import com.trd.api.industiral.fluids.ModFluids;
 import com.trd.item.ModItems;
 import com.trd.main.MainRegistry;
 import com.trd.menu.industrial.FuelTankMenu;
@@ -20,7 +20,7 @@ import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.network.PacketDistributor;
-import com.trd.network.packet.fluids.UpdateBarrelModeC2SPacket;
+import com.trd.network.packet.industrial.fluids.UpdateBarrelModeC2SPacket;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -95,6 +95,7 @@ public class GUIFuelTank extends AbstractContainerScreen<FuelTankMenu> {
                 tooltip.add(fluidName);
                 tooltip.add(Component.translatable("gui.trd.fluid_barrel.amount", fluid.getAmount(), menu.getCapacity())
                         .withStyle(ChatFormatting.GRAY));
+                com.trd.api.industiral.fluids.system.FluidInfoHelper.appendWellheadFluidTooltip(fluid, tooltip);
             }
             graphics.renderComponentTooltip(this.font, tooltip, mouseX, mouseY);
         }
