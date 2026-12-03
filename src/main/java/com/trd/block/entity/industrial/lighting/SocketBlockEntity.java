@@ -6,6 +6,8 @@ import com.trd.api.energy.EnergyNetworkManager;
 import com.trd.api.energy.IEnergyConnector;
 import com.trd.api.energy.IEnergyReceiver;
 import com.trd.api.energy.LightEnergyStorage;
+import com.trd.block.basic.ModBlocks;
+import com.trd.block.basic.industrial.lighting.CarbonLampBlock;
 import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
 import com.trd.block.basic.industrial.lighting.FluorescentLampBlock;
 import com.trd.block.basic.industrial.lighting.LampLightBlock;
@@ -25,27 +27,24 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Energy block entity for lamp sockets and light fixtures.
  * Handles single-face base port wire connections, crisp fluorescent starter ignition,
- * incandescent thermal inertia, and line-of-sight extended air-light nodes.
+ * incandescent thermal inertia, and physics-based 3D optical ray illumination.
  */
 public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, IEnergyConnector {
 
     // Fluorescent starter finishes 3 crisp flashes in 15 ticks (0.75 s) and latches solid ON at tick 16 (0.80 s)
     private static final int CFL_STEADY_TICK = 16;
-    private static final int LIGHT_REFRESH_INTERVAL = 20;
+    // Staggered 40-tick (2.0 s) revalidation cadence: hash-distributed across ticks so 20+ lamps never spike
+    private static final int LIGHT_VALIDATE_INTERVAL = 40;
 
     private long energyStored = 0L;
     private long lastReceivedTick = -1L;
@@ -57,12 +56,24 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     private int cooldownTicks = 0;
     private int unpoweredTicks = 0;
 
-    private final Set<BlockPos> activeLightNodes = new HashSet<>();
+    // Tracks placed LampLightBlock positions -> last claimed level for zero-churn diff-only updates
+    private final Map<BlockPos, Integer> activeLightNodes = new HashMap<>(64);
+    private final Map<BlockPos, Integer> desiredLightBuffer = new HashMap<>(96);
+    private final LampOpticsHelper.RayScratch rayScratch = new LampOpticsHelper.RayScratch();
     private boolean lightNodesDirty = true;
-    private int lightRefreshCounter = 0;
+
+    @Nullable
+    private AABB cachedRenderBounds = null;
 
     public SocketBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.SOCKET_BE.get(), pos, state);
+    }
+
+    public AABB getCachedRenderBoundingBox() {
+        if (this.cachedRenderBounds == null) {
+            this.cachedRenderBounds = new AABB(worldPosition).inflate(1.5);
+        }
+        return this.cachedRenderBounds;
     }
 
     public float getDurability() {
@@ -100,7 +111,7 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     }
 
     public boolean ownsLightNode(BlockPos lightPos) {
-        return activeLightNodes.contains(lightPos);
+        return activeLightNodes.containsKey(lightPos);
     }
 
     // ==================== BASE PORT CONNECTION ====================
@@ -311,11 +322,10 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             setChanged();
         }
 
-        // Manage extended invisible air-light nodes safely
+        // Manage extended physics-traced air-light nodes (event-driven + staggered 40-tick validation)
         if (shouldProjectExtendedLight && updatedState.getValue(ElectricLampBlock.LIT) && !isBrokenState) {
-            this.lightRefreshCounter++;
-            if (this.lightNodesDirty || this.activeLightNodes.isEmpty() || this.lightRefreshCounter >= LIGHT_REFRESH_INTERVAL) {
-                this.lightRefreshCounter = 0;
+            boolean staggeredValidate = Math.floorMod(level.getGameTime() + Math.abs((long) pos.hashCode()), LIGHT_VALIDATE_INTERVAL) == 0L;
+            if (this.lightNodesDirty || this.activeLightNodes.isEmpty() || staggeredValidate) {
                 this.lightNodesDirty = false;
                 updateExtendedLightNodes(level, pos, updatedState, lampBlock);
             }
@@ -342,35 +352,56 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         return state;
     }
 
-    // ==================== EXTENDED ROOM ILLUMINATION (CONCENTRIC LOS AIR NODES) ====================
+    // ==================== EXTENDED ROOM ILLUMINATION (SHARED 3D GEOMETRIC OPTICS) ====================
 
     private void updateExtendedLightNodes(ServerLevel level, BlockPos origin, BlockState state, ElectricLampBlock lampBlock) {
-        int radius = lampBlock.getExtendedLightRadius();
-        int baseNodeLevel = lampBlock.getExtendedLightLevel();
-        if (radius <= 0 || baseNodeLevel <= 0) {
+        int baseRadius = lampBlock.getExtendedLightRadius();
+        int maxNodeLevel = lampBlock.getExtendedLightLevel();
+        if (baseRadius <= 0 || maxNodeLevel <= 0) {
             cleanupLightNodes(level);
             return;
         }
+
+        // Bulb tier optical reach & luminous intensity: carbon < tungsten < fluorescent < led
+        float maxRange;
+        float tierEnergy;
+        if (lampBlock instanceof CarbonLampBlock) {
+            maxRange = 3.8f;
+            tierEnergy = 0.92f;
+        } else if (lampBlock instanceof TungstenLampBlock) {
+            maxRange = 5.8f;
+            tierEnergy = 0.96f;
+        } else if (lampBlock instanceof FluorescentLampBlock) {
+            maxRange = 7.6f;
+            tierEnergy = 1.00f;
+        } else if (lampBlock instanceof LedLampBlock) {
+            maxRange = 8.6f;
+            tierEnergy = 1.00f;
+        } else {
+            maxRange = Math.min(12.0f, baseRadius + 0.8f);
+            tierEnergy = 1.00f;
+        }
+
+        float warmupRatio = (float) this.currentLightLevel / Math.max(1, lampBlock.getMaxLightLevel());
+        float initialEnergy = tierEnergy * Math.max(0.0f, Math.min(1.0f, warmupRatio));
 
         Direction facing = state.hasProperty(ElectricLampBlock.FACING)
                 ? state.getValue(ElectricLampBlock.FACING)
                 : Direction.UP;
 
-        List<LightNodeTarget> targets = buildConcentricTargets(radius, baseNodeLevel, facing);
-        Map<BlockPos, Integer> desired = new LinkedHashMap<>();
+        Map<BlockPos, Integer> desired = this.desiredLightBuffer;
+        desired.clear();
 
-        for (LightNodeTarget target : targets) {
-            BlockPos found = traceClearAirTarget(level, origin, target.dx, target.dy, target.dz);
-            if (found != null && !found.equals(origin)) {
-                desired.merge(found, target.level, Math::max);
-            }
-        }
+        // Cast 24-ray Fibonacci wide-dome with shared Priority 1->2->3 optics + diagonal corner-seal
+        LampOpticsHelper.traceE27LampRays(
+                level, origin, facing, maxRange, maxNodeLevel, initialEnergy, desired, this.rayScratch
+        );
 
-        // Release any old nodes no longer in clear line of sight
+        // Release stale nodes no longer illuminated (preserving ref-counted ownership by other lamps)
         boolean changed = false;
-        Iterator<BlockPos> it = activeLightNodes.iterator();
+        Iterator<Map.Entry<BlockPos, Integer>> it = activeLightNodes.entrySet().iterator();
         while (it.hasNext()) {
-            BlockPos oldPos = it.next();
+            BlockPos oldPos = it.next().getKey();
             if (!desired.containsKey(oldPos)) {
                 LampLightBlock.releaseLightNode(level, oldPos, origin, true);
                 it.remove();
@@ -378,16 +409,22 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             }
         }
 
-        // Claim and place/refresh desired nodes with their radial tapered light levels
+        // Strict diff-only updates: skip setBlock/claim completely when node level and block state are unchanged
         for (Map.Entry<BlockPos, Integer> entry : desired.entrySet()) {
             BlockPos targetPos = entry.getKey();
             int nodeLevel = entry.getValue();
+            Integer prevLevel = activeLightNodes.get(targetPos);
+            if (prevLevel != null && prevLevel.intValue() == nodeLevel
+                    && level.isLoaded(targetPos)
+                    && level.getBlockState(targetPos).is(ModBlocks.LAMP_LIGHT.get())) {
+                continue;
+            }
             if (LampLightBlock.claimLightNode(level, targetPos, origin, nodeLevel)) {
-                if (activeLightNodes.add(targetPos)) {
-                    changed = true;
-                }
+                activeLightNodes.put(targetPos, nodeLevel);
+                changed = true;
             }
         }
+        desired.clear();
 
         if (changed) {
             setChanged();
@@ -395,138 +432,11 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     }
 
     /**
-     * Marches in 0.5-block line-of-sight increments from the socket center to (dx, dy, dz) so rays
-     * never bleed through solid walls or diagonal wall corners. Returns the farthest strictly safe
-     * AIR / CAVE_AIR / LAMP_LIGHT slot along clear LOS up to the target offset.
-     */
-    @Nullable
-    private BlockPos traceClearAirTarget(ServerLevel level, BlockPos origin, int dx, int dy, int dz) {
-        double len = Math.sqrt((double) dx * dx + (double) dy * dy + (double) dz * dz);
-        if (len < 1.0) {
-            return null;
-        }
-
-        double ux = dx / len;
-        double uy = dy / len;
-        double uz = dz / len;
-
-        Vec3 start = Vec3.atCenterOf(origin);
-        BlockPos bestPos = null;
-        BlockPos lastChecked = origin;
-
-        for (double dist = 0.5; dist <= len + 0.25; dist += 0.5) {
-            double clamped = Math.min(dist, len);
-            BlockPos checkPos = BlockPos.containing(
-                    start.x + ux * clamped,
-                    start.y + uy * clamped,
-                    start.z + uz * clamped
-            );
-            if (checkPos.equals(lastChecked) || checkPos.equals(origin)) {
-                continue;
-            }
-            lastChecked = checkPos;
-
-            if (!level.isLoaded(checkPos)) {
-                break;
-            }
-
-            BlockState bs = level.getBlockState(checkPos);
-            // Stop ray immediately at any opaque wall or light-blocking obstacle
-            if (bs.canOcclude() && bs.getLightBlock(level, checkPos) > 0) {
-                break;
-            }
-
-            // Only record strictly safe empty air (or our own LampLightBlock) as placement candidates
-            if (LampLightBlock.isSafeAirSlot(bs) && clamped >= 1.4) {
-                bestPos = checkPos.immutable();
-            }
-        }
-
-        return bestPos;
-    }
-
-    /**
-     * Builds smooth, evenly-spaced concentric circular horizontal light rings (neighbor spacing <= 3-4 blocks)
-     * plus subtle vertical fill along the bulb's facing hemisphere so ground illumination forms a uniform
-     * round pool with zero dark cross stripes or clover gaps.
-     */
-    private List<LightNodeTarget> buildConcentricTargets(int radius, int baseLevel, Direction facing) {
-        Map<BlockPos, Integer> dedup = new LinkedHashMap<>();
-
-        if (radius <= 3) {
-            // Carbon bulb: tight 8-point circular ring (r ~2.4, level 13-14) + gentle facing fill
-            addHorizontalRing(dedup, 2.4, 8, Math.min(14, baseLevel), 0);
-            addTarget(dedup, facing.getStepX() * 2, facing.getStepY() * 2, facing.getStepZ() * 2, Math.min(14, baseLevel));
-        } else if (radius <= 5) {
-            // Tungsten bulb: inner 8-pt ring (r ~2.6, level 15) + outer 12-pt ring (r ~4.8, level 13)
-            addHorizontalRing(dedup, 2.6, 8, 15, 0);
-            addHorizontalRing(dedup, 4.8, 12, 13, 0);
-            addVerticalFill(dedup, facing, 2, 15, 4, 13);
-        } else if (radius <= 7) {
-            // Fluorescent (CFL) & E27 LED: inner 8-pt (r ~2.8, 15) + mid 12-pt (r ~5.0, 15) + outer 16-pt (r ~7.0, 14)
-            addHorizontalRing(dedup, 2.8, 8, 15, 0);
-            addHorizontalRing(dedup, 5.0, 12, 15, 0);
-            addHorizontalRing(dedup, 7.0, 16, 14, 0);
-            addVerticalFill(dedup, facing, 2, 15, 4, 14);
-        } else {
-            // High-radius fallback (radius > 7): inner 8-pt (r ~3.0, 15) + mid 12-pt (r ~5.8, 15) + outer 16-pt (r ~8.6, 14)
-            addHorizontalRing(dedup, 3.0, 8, 15, 0);
-            addHorizontalRing(dedup, 5.8, 12, 15, 0);
-            addHorizontalRing(dedup, 8.6, 16, 14, 0);
-            addVerticalFill(dedup, facing, 2, 15, 5, 14);
-        }
-
-        List<LightNodeTarget> result = new ArrayList<>(dedup.size());
-        for (Map.Entry<BlockPos, Integer> entry : dedup.entrySet()) {
-            BlockPos p = entry.getKey();
-            result.add(new LightNodeTarget(p.getX(), p.getY(), p.getZ(), entry.getValue()));
-        }
-        return result;
-    }
-
-    private void addHorizontalRing(Map<BlockPos, Integer> map, double ringRadius, int count, int lightLevel, int dy) {
-        for (int i = 0; i < count; i++) {
-            double ang = (2.0 * Math.PI * i) / count;
-            int dx = (int) Math.round(ringRadius * Math.cos(ang));
-            int dz = (int) Math.round(ringRadius * Math.sin(ang));
-            addTarget(map, dx, dy, dz, lightLevel);
-        }
-    }
-
-    private void addVerticalFill(Map<BlockPos, Integer> map, Direction facing, int nearDist, int nearLvl, int farDist, int farLvl) {
-        if (facing == Direction.DOWN) {
-            // Ceiling-mounted lamp: fill downward toward high-ceiling room floor
-            addTarget(map, 0, -nearDist, 0, nearLvl);
-            addTarget(map, 0, -farDist, 0, farLvl);
-        } else if (facing == Direction.UP) {
-            // Floor/post-mounted lamp: gentle upward dome fill
-            addTarget(map, 0, nearDist, 0, nearLvl);
-        } else {
-            // Wall-mounted sconce: fill downward-forward toward floor in front of wall
-            int fx = facing.getStepX();
-            int fz = facing.getStepZ();
-            addTarget(map, fx * nearDist, -nearDist, fz * nearDist, nearLvl);
-            addTarget(map, fx * farDist, -nearDist, fz * farDist, farLvl);
-        }
-    }
-
-    private void addTarget(Map<BlockPos, Integer> map, int dx, int dy, int dz, int lightLevel) {
-        if (dx == 0 && dy == 0 && dz == 0) {
-            return;
-        }
-        BlockPos key = new BlockPos(dx, dy, dz);
-        map.merge(key, lightLevel, Math::max);
-    }
-
-    private record LightNodeTarget(int dx, int dy, int dz, int level) {
-    }
-
-    /**
      * Releases and removes all helper light nodes owned by this socket.
      */
     public void cleanupLightNodes(ServerLevel level) {
         if (!activeLightNodes.isEmpty()) {
-            for (BlockPos nodePos : activeLightNodes) {
+            for (BlockPos nodePos : activeLightNodes.keySet()) {
                 LampLightBlock.releaseLightNode(level, nodePos, worldPosition, true);
             }
             activeLightNodes.clear();
@@ -557,11 +467,13 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             BlockState state = getBlockState();
             if (state.getBlock() instanceof ElectricLampBlock lampBlock && !activeLightNodes.isEmpty()) {
                 int lvl = lampBlock.getExtendedLightLevel();
-                for (BlockPos nodePos : activeLightNodes) {
+                for (BlockPos nodePos : activeLightNodes.keySet()) {
                     LampLightBlock.registerOwnerInMemory(serverLevel, nodePos, worldPosition, lvl);
                 }
             }
             this.lightNodesDirty = true;
+        } else if (level != null && level.isClientSide()) {
+            ClientLampRegistry.register(level, this);
         }
     }
 
@@ -577,12 +489,14 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
                 if (blockGone) {
                     cleanupLightNodes(serverLevel);
                 } else {
-                    for (BlockPos nodePos : activeLightNodes) {
+                    for (BlockPos nodePos : activeLightNodes.keySet()) {
                         LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
                     }
                 }
             }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
+        } else if (level != null && level.isClientSide()) {
+            ClientLampRegistry.unregister(level, this);
         }
     }
 
@@ -591,10 +505,12 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         super.onChunkUnloaded();
         if (level instanceof ServerLevel serverLevel) {
             // Release in-memory owner entries without forcing neighbor chunk loads during unload
-            for (BlockPos nodePos : activeLightNodes) {
+            for (BlockPos nodePos : activeLightNodes.keySet()) {
                 LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
             }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
+        } else if (level != null && level.isClientSide()) {
+            ClientLampRegistry.unregister(level, this);
         }
     }
 
@@ -612,7 +528,7 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         tag.putInt("CooldownTicks", cooldownTicks);
         tag.putInt("UnpoweredTicks", unpoweredTicks);
 
-        long[] nodeLongs = activeLightNodes.stream().mapToLong(BlockPos::asLong).toArray();
+        long[] nodeLongs = activeLightNodes.keySet().stream().mapToLong(BlockPos::asLong).toArray();
         tag.putLongArray("LightNodes", nodeLongs);
     }
 
@@ -631,7 +547,8 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         activeLightNodes.clear();
         if (tag.contains("LightNodes")) {
             for (long posLong : tag.getLongArray("LightNodes")) {
-                activeLightNodes.add(BlockPos.of(posLong));
+                // Unknown persisted level (-1) forces clean one-time verification on first optics update
+                activeLightNodes.put(BlockPos.of(posLong), -1);
             }
         }
         lightNodesDirty = true;

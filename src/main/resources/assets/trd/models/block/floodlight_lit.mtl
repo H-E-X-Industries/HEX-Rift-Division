@@ -1,0 +1,5 @@
+# TRD Floodlight 2.0 Material Library (Emissive Fullbright Lens)
+newmtl floodlight_mat
+Ka 1.0 1.0 1.0
+Kd 1.0 1.0 1.0
+map_Kd trd:block/floodlight_lit

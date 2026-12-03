@@ -97,9 +97,7 @@ public class LampLightBlock extends Block {
     @Override
     protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
-        if (level instanceof ServerLevel serverLevel && !oldState.is(this)) {
-            scheduleVerifyTick(serverLevel, pos);
-        }
+        // Strictly event-driven lifecycle: do NOT schedule recurring ticks on every helper air light block.
     }
 
     @Override
@@ -112,7 +110,7 @@ public class LampLightBlock extends Block {
         verifyOrRemove(level, pos, state);
     }
 
-    // ==================== OWNER MANAGEMENT & SELF-VERIFICATION ====================
+    // ==================== OWNER MANAGEMENT & ONE-SHOT ORPHAN SAFETY ====================
 
     private static Map<BlockPos, Map<BlockPos, Integer>> getLevelMap(ServerLevel level) {
         synchronized (ACTIVE_OWNERS) {
@@ -120,9 +118,13 @@ public class LampLightBlock extends Block {
         }
     }
 
-    public static void scheduleVerifyTick(ServerLevel level, BlockPos pos) {
+    /**
+     * One-shot safety check scheduled ONLY when an unowned light block encounters unloaded neighbor
+     * chunks during orphan verification (never scheduled on healthy owned light blocks).
+     */
+    private static void scheduleOneShotOrphanCheck(ServerLevel level, BlockPos pos) {
         if (!level.getBlockTicks().hasScheduledTick(pos, ModBlocks.LAMP_LIGHT.get())) {
-            level.scheduleTick(pos, ModBlocks.LAMP_LIGHT.get(), 50 + level.random.nextInt(30));
+            level.scheduleTick(pos, ModBlocks.LAMP_LIGHT.get(), 80 + level.random.nextInt(40));
         }
     }
 
@@ -135,7 +137,8 @@ public class LampLightBlock extends Block {
     }
 
     /**
-     * Claims a helper light node on behalf of a lit socket and places/updates the block if safe.
+     * Claims a helper light node on behalf of a lit fixture and places/updates the block ONLY when
+     * the existing block is not already a LampLightBlock with the exact target (or higher) light level.
      */
     public static boolean claimLightNode(ServerLevel level, BlockPos lightPos, BlockPos socketPos, int requestedLevel) {
         if (!level.isLoaded(lightPos)) {
@@ -152,20 +155,36 @@ public class LampLightBlock extends Block {
 
         Map<BlockPos, Map<BlockPos, Integer>> levelMap = getLevelMap(level);
         synchronized (levelMap) {
-            Map<BlockPos, Integer> owners = levelMap.computeIfAbsent(lightPos.immutable(), k -> new HashMap<>());
-            owners.put(socketPos.immutable(), clampedLevel);
-            for (int lvl : owners.values()) {
-                if (lvl > bestLevel) {
-                    bestLevel = lvl;
+            Map<BlockPos, Integer> owners = levelMap.get(lightPos);
+            if (owners == null) {
+                owners = new HashMap<>(2);
+                levelMap.put(lightPos.immutable(), owners);
+                owners.put(socketPos.immutable(), clampedLevel);
+            } else {
+                Integer prev = owners.get(socketPos);
+                if (prev == null || prev != clampedLevel) {
+                    owners.put(socketPos.immutable(), clampedLevel);
+                }
+                for (int lvl : owners.values()) {
+                    if (lvl > bestLevel) {
+                        bestLevel = lvl;
+                    }
                 }
             }
         }
 
-        BlockState desired = ModBlocks.LAMP_LIGHT.get().defaultBlockState().setValue(LEVEL, bestLevel);
-        if (!existing.equals(desired)) {
-            level.setBlock(lightPos, desired, Block.UPDATE_CLIENTS);
+        // Short-circuit redundant setBlock on overlapping ovals so light engine & chunk mesher stay idle
+        if (existing.is(ModBlocks.LAMP_LIGHT.get())) {
+            int existingLevel = existing.getValue(LEVEL);
+            if (existingLevel == bestLevel) {
+                return true;
+            }
+            level.setBlock(lightPos, existing.setValue(LEVEL, bestLevel), Block.UPDATE_CLIENTS);
+            return true;
         }
-        scheduleVerifyTick(level, lightPos);
+
+        BlockState desired = ModBlocks.LAMP_LIGHT.get().defaultBlockState().setValue(LEVEL, bestLevel);
+        level.setBlock(lightPos, desired, Block.UPDATE_CLIENTS);
         return true;
     }
 
@@ -300,8 +319,8 @@ public class LampLightBlock extends Block {
             }
 
             if (validBestLevel == 0 && !allNeighborChunksLoaded) {
-                // Neighbor chunk still loading; recheck shortly instead of removing prematurely
-                scheduleVerifyTick(level, lightPos);
+                // Neighbor chunk still loading; one-shot safety retry instead of removing prematurely
+                scheduleOneShotOrphanCheck(level, lightPos);
                 return;
             }
         }
@@ -314,7 +333,7 @@ public class LampLightBlock extends Block {
         if (validBestLevel > 0 && state.getValue(LEVEL) != validBestLevel) {
             level.setBlock(lightPos, state.setValue(LEVEL, validBestLevel), Block.UPDATE_CLIENTS);
         }
-        scheduleVerifyTick(level, lightPos);
+        // Healthy owned light block: never re-schedule recurring per-block verification ticks!
     }
 
     private static boolean isActiveLitParent(ServerLevel level, BlockPos parentPos, BlockPos lightPos) {

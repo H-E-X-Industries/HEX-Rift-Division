@@ -52,14 +52,14 @@ public class FloodlightBlock extends BaseEntityBlock {
     public static final DirectionProperty FACING = MOUNT_FACE;
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
 
-    // Bounding boxes for all 6 MOUNT_FACE orientations (14x15x14 pixels)
+    // Bounding boxes for all 6 MOUNT_FACE orientations matching Floodlight 2.0 OBJ (13.5x14.5x13.5 pixels)
     private static final Map<Direction, VoxelShape> SHAPES = Map.of(
-            Direction.UP,    Block.box(1.0, 0.0, 1.0, 15.0, 15.0, 15.0),
-            Direction.DOWN,  Block.box(1.0, 1.0, 1.0, 15.0, 16.0, 15.0),
-            Direction.NORTH, Block.box(1.0, 1.0, 1.0, 15.0, 15.0, 16.0),
-            Direction.SOUTH, Block.box(1.0, 1.0, 0.0, 15.0, 15.0, 15.0),
-            Direction.WEST,  Block.box(1.0, 1.0, 1.0, 16.0, 15.0, 15.0),
-            Direction.EAST,  Block.box(0.0, 1.0, 1.0, 15.0, 15.0, 15.0)
+            Direction.UP,    Block.box(1.25, 0.0, 1.25, 14.75, 14.5, 14.75),
+            Direction.DOWN,  Block.box(1.25, 1.5, 1.25, 14.75, 16.0, 14.75),
+            Direction.NORTH, Block.box(1.25, 1.25, 1.5, 14.75, 14.75, 16.0),
+            Direction.SOUTH, Block.box(1.25, 1.25, 0.0, 14.75, 14.75, 14.5),
+            Direction.WEST,  Block.box(1.5, 1.25, 1.25, 16.0, 14.75, 14.75),
+            Direction.EAST,  Block.box(0.0, 1.25, 1.25, 14.5, 14.75, 14.75)
     );
 
     public FloodlightBlock(Properties properties) {

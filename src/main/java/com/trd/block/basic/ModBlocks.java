@@ -601,6 +601,7 @@ public class ModBlocks {
                             .strength(1.8f, 4.5f)
                             .sound(net.minecraft.world.level.block.SoundType.METAL)
                             .noOcclusion()
+                            .randomTicks()
                             .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     1));
 
@@ -610,6 +611,7 @@ public class ModBlocks {
                             .strength(2.0f, 5.0f)
                             .sound(net.minecraft.world.level.block.SoundType.METAL)
                             .noOcclusion()
+                            .randomTicks()
                             .pushReaction(net.minecraft.world.level.material.PushReaction.BLOCK),
                     2));
 

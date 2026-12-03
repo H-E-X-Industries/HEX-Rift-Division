@@ -33,8 +33,12 @@ public class PaintableWireBlockEntity extends WireBlockEntity implements IPainta
     public void setMimic(BlockState state) {
         this.mimic = (state != null && state.isAir()) ? null : state;
         this.setChanged();
-        if (this.level != null && !this.level.isClientSide) {
-            this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+        if (this.level != null) {
+            BlockPos pos = this.getBlockPos();
+            this.level.getChunkSource().getLightEngine().checkBlock(pos);
+            if (!this.level.isClientSide) {
+                this.level.sendBlockUpdated(pos, this.getBlockState(), this.getBlockState(), 3);
+            }
         }
     }
 
@@ -76,7 +80,9 @@ public class PaintableWireBlockEntity extends WireBlockEntity implements IPainta
             this.loadAdditional(tag, lookupProvider);
         }
         if (this.level != null && this.level.isClientSide) {
-            this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+            BlockPos pos = this.getBlockPos();
+            this.level.getChunkSource().getLightEngine().checkBlock(pos);
+            this.level.sendBlockUpdated(pos, this.getBlockState(), this.getBlockState(), 3);
         }
     }
 
@@ -84,7 +90,9 @@ public class PaintableWireBlockEntity extends WireBlockEntity implements IPainta
     public void handleUpdateTag(CompoundTag tag, net.minecraft.core.HolderLookup.Provider lookupProvider) {
         this.loadAdditional(tag, lookupProvider);
         if (this.level != null && this.level.isClientSide) {
-            this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+            BlockPos pos = this.getBlockPos();
+            this.level.getChunkSource().getLightEngine().checkBlock(pos);
+            this.level.sendBlockUpdated(pos, this.getBlockState(), this.getBlockState(), 3);
         }
     }
     @Override

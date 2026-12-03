@@ -53,6 +53,18 @@ public class ModClientSetup {
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_yoke")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_lit")));
+
+        // Standalone linear T8 fixture & tube meshes baked into chunk geometry via LinearFixtureBakedModel
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/single_tube_fixture")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/double_tube_fixture")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_caps")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass_lit")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass_broken")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_caps")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_lit")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_broken")));
     }
     @SubscribeEvent
     public static void registerRenderers(net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers event) {
@@ -557,6 +569,46 @@ public class ModClientSetup {
                 event.getModels().put(location, new com.trd.client.renderer.DynamicBeamModel(beamBaseModel));
             }
         }
+
+        // Chunk-baked 24-orientation dynamic models for 2-block Linear T8 Fixtures (0% per-frame BER CPU for static chassis & tubes)
+        var models = event.getModels();
+        net.minecraft.client.resources.model.BakedModel singleHousing = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/single_tube_fixture")));
+        net.minecraft.client.resources.model.BakedModel doubleHousing = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/double_tube_fixture")));
+        net.minecraft.client.resources.model.BakedModel fluoCaps = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_caps")));
+        net.minecraft.client.resources.model.BakedModel fluoGlass = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass")));
+        net.minecraft.client.resources.model.BakedModel fluoGlassLit = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass_lit")));
+        net.minecraft.client.resources.model.BakedModel fluoGlassBroken = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/fluorescent_tube_glass_broken")));
+        net.minecraft.client.resources.model.BakedModel ledCaps = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_caps")));
+        net.minecraft.client.resources.model.BakedModel ledDiffuser = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser")));
+        net.minecraft.client.resources.model.BakedModel ledDiffuserLit = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_lit")));
+        net.minecraft.client.resources.model.BakedModel ledDiffuserBroken = models.get(
+                net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_broken")));
+
+        if (singleHousing != null) {
+            var singleBaked = new com.trd.client.render.model.LinearFixtureBakedModel(
+                    1, singleHousing, fluoCaps, fluoGlass, fluoGlassLit, fluoGlassBroken,
+                    ledCaps, ledDiffuser, ledDiffuserLit, ledDiffuserBroken);
+            for (net.minecraft.world.level.block.state.BlockState state : com.trd.block.basic.ModBlocks.SINGLE_TUBE_FIXTURE.get().getStateDefinition().getPossibleStates()) {
+                models.put(net.minecraft.client.renderer.block.BlockModelShaper.stateToModelLocation(state), singleBaked);
+            }
+        }
+        if (doubleHousing != null) {
+            var doubleBaked = new com.trd.client.render.model.LinearFixtureBakedModel(
+                    2, doubleHousing, fluoCaps, fluoGlass, fluoGlassLit, fluoGlassBroken,
+                    ledCaps, ledDiffuser, ledDiffuserLit, ledDiffuserBroken);
+            for (net.minecraft.world.level.block.state.BlockState state : com.trd.block.basic.ModBlocks.DOUBLE_TUBE_FIXTURE.get().getStateDefinition().getPossibleStates()) {
+                models.put(net.minecraft.client.renderer.block.BlockModelShaper.stateToModelLocation(state), doubleBaked);
+            }
+        }
     }
 
     /**
@@ -596,8 +648,8 @@ public class ModClientSetup {
         com.trd.client.render.IrisShadowBridge.init();
         event.enqueueWork(() -> {
             net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.EMPTY_SOCKET.get(), net.minecraft.client.renderer.RenderType.cutout());
-            net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.CARBON_LAMP.get(), net.minecraft.client.renderer.RenderType.cutout());
-            net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.TUNGSTEN_LAMP.get(), net.minecraft.client.renderer.RenderType.cutout());
+            // CARBON_LAMP & TUNGSTEN_LAMP intentionally omit a block-level cutout override so NeoForge/Sodium/Iris
+            // respect their composite model per-part render_types (cutout core/filament/socket + translucent glass).
             net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.FLUORESCENT_LAMP.get(), net.minecraft.client.renderer.RenderType.cutout());
             net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.LED_LAMP.get(), net.minecraft.client.renderer.RenderType.cutout());
             net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(com.trd.block.basic.ModBlocks.SINGLE_TUBE_FIXTURE.get(), net.minecraft.client.renderer.RenderType.cutout());

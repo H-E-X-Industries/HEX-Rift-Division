@@ -12,6 +12,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
@@ -33,13 +34,27 @@ public class PaintableWireBlock extends WireBlock {
     protected com.mojang.serialization.MapCodec<? extends BaseEntityBlock> codec() { return CODEC; }
 
     public PaintableWireBlock(Properties properties) {
-        super(properties);
+        // dynamicShape() disables BlockStateBase's static startup cache so getLightBlock / propagatesSkylightDown /
+        // getOcclusionShape dynamically delegate to the live camouflage BlockState in PaintableWireBlockEntity.
+        super(properties.dynamicShape());
     }
 
     @Nullable
     @Override
     public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return new PaintableWireBlockEntity(pos, state);
+    }
+
+    @Nullable
+    private static BlockState getCamoState(BlockGetter level, BlockPos pos) {
+        BlockEntity be = level.getBlockEntity(pos);
+        if (be instanceof PaintableWireBlockEntity wireBE) {
+            BlockState mimic = wireBE.getMimicState();
+            if (mimic != null && !mimic.isAir() && !(mimic.getBlock() instanceof PaintableWireBlock)) {
+                return mimic;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -53,8 +68,39 @@ public class PaintableWireBlock extends WireBlock {
     }
 
     @Override
+    protected int getLightBlock(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState camo = getCamoState(level, pos);
+        if (camo != null) {
+            return camo.getLightBlock(level, pos);
+        }
+        // Unpainted paintable_wire is a full 1x1x1 solid cube (cube_all) -> 100% light blocking
+        return level.getMaxLightLevel();
+    }
+
+    @Override
     protected boolean propagatesSkylightDown(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState camo = getCamoState(level, pos);
+        if (camo != null) {
+            return camo.propagatesSkylightDown(level, pos);
+        }
+        return false;
+    }
+
+    @Override
+    protected boolean useShapeForLightOcclusion(BlockState state) {
         return true;
+    }
+
+    @Override
+    protected VoxelShape getOcclusionShape(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState camo = getCamoState(level, pos);
+        if (camo != null) {
+            if (camo.is(Blocks.TINTED_GLASS)) {
+                return Shapes.block();
+            }
+            return camo.canOcclude() ? camo.getOcclusionShape(level, pos) : Shapes.empty();
+        }
+        return Shapes.block();
     }
 
     @Override

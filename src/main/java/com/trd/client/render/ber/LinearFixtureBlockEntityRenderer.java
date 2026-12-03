@@ -1,5 +1,6 @@
 package com.trd.client.render.ber;
 
+import com.hex.hexrender.direct.HexIrisBridge;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -7,52 +8,71 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.block.basic.industrial.lighting.LinearTubeType;
 import com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity;
-import com.trd.client.render.LampGlareHandler;
-import com.trd.client.render.flywheel.ModModels;
-import dev.engine_room.flywheel.lib.model.baked.PartialModel;
+import com.trd.main.MainRegistry;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 /**
- * BlockEntityRenderer for 2-block T8 Linear Tube Light Fixtures (Single & Double).
- * - Renders only from the MAIN block across all 24 exact ceiling/wall/floor 3D orientations.
- * - Renders fixture housing & tube end-caps/heatsink normally shaded.
- * - Renders lit tube phosphor/diffuser meshes completely unshaded at LightTexture.FULL_BRIGHT
- *   independently per slot (supports mixed Fluorescent + LED combos and per-slot starter flicker!).
- * - Zero translucent halo cubes, zero close-up circular halos, zero floating particles.
- * - Adds distance-only soft Gaussian radiance strictly 0.0 alpha below 5.0 blocks (fading 5..20+ blocks).
+ * Zero-allocation BlockEntityRenderer for 2-block T8 Linear Tube Light Fixtures (Single & Double).
+ *
+ * Static fixture chassis and all installed tube states (unlit, fullbright lit, broken) are baked
+ * directly into static chunk meshes via {@link com.trd.client.render.model.LinearFixtureBakedModel},
+ * so this BER renders ONLY the continuous distant axial capsule glow halo on lit MAIN fixtures:
+ * - Immediate early exits for EXTENSION halves, unlit/broken fixtures, shader shadow passes, and
+ *   out-of-range fixtures (fast squared-distance cutoff: <= 5 blocks or >= 64 blocks).
+ * - Unsorted pure-additive RenderType (ADDITIVE_TRANSPARENCY, depth write disabled, sortOnUpload = false)
+ *   eliminating per-frame CPU translucent polygon sorting spikes when hundreds of fixtures are visible.
+ * - Reusable render-thread scratch vectors + cached BlockEntity geometry/AABB -> 0 heap allocations per fixture.
  */
 public class LinearFixtureBlockEntityRenderer implements BlockEntityRenderer<LinearFixtureBlockEntity> {
 
-    public static final int RENDER_VIEW_DISTANCE = 128;
+    public static final int RENDER_VIEW_DISTANCE = 64;
     public static final double DISTANT_GLOW_START_BLOCKS = 5.0;
     public static final double DISTANT_GLOW_FULL_BLOCKS = 20.0;
+    private static final double DISTANT_GLOW_START_SQ = DISTANT_GLOW_START_BLOCKS * DISTANT_GLOW_START_BLOCKS;
+    private static final double MAX_HALO_DIST_SQ = (double) RENDER_VIEW_DISTANCE * RENDER_VIEW_DISTANCE;
 
     // Exact Blender slot coordinates (Z_seat = 0.095m; Single X = 0.0; Double X = +-0.105m)
     public static final float TUBE_HEIGHT_Y = 0.095f;
     public static final float DOUBLE_SLOT_OFFSET_X = 0.105f;
+    // Half-length of the glowing T8 glass/diffuser along EXTEND_DIR (exact OBJ bounds: +-0.80m)
+    public static final float TUBE_GLASS_HALF_LENGTH = 0.80f;
+    // End-on viewing safeguard threshold: smoothly stabilize billboard side vector when |dot(A, viewDir)| > 0.96
+    private static final double END_ON_DOT_THRESHOLD = 0.96;
 
+    private static final ResourceLocation LINEAR_GLOW_TEXTURE =
+            ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "textures/misc/linear_tube_glow.png");
+
+    // Iris-universal fullbright GL_ONE, GL_ONE additive RenderType (gbuffers_spidereyes, 0 CPU sorting, depth write disabled)
     private static final RenderType DISTANT_RADIANCE_TYPE = LinearRenderTypes.createDistantRadiance(
-            "trd_linear_distant_radiance", LampGlareHandler.GLOW_SPRITE);
+            "trd_linear_distant_radiance", LINEAR_GLOW_TEXTURE);
+
+    // Reusable render-thread scratch vectors (strictly single-threaded on render thread -> 0 allocations/frame)
+    private final Vector3f scratchView = new Vector3f();
+    private final Vector3f scratchFallback = new Vector3f();
+    private final Vector3f scratchSideR = new Vector3f();
+    private final Vector3f scratchCapDir = new Vector3f();
+    private final Vector3f scratchP0 = new Vector3f();
+    private final Vector3f scratchP1 = new Vector3f();
+    private final Vector3f scratchCap0 = new Vector3f();
+    private final Vector3f scratchCap1 = new Vector3f();
+    private final Vector3f scratchSideOff = new Vector3f();
 
     public LinearFixtureBlockEntityRenderer(BlockEntityRendererProvider.Context context) {
     }
@@ -60,189 +80,243 @@ public class LinearFixtureBlockEntityRenderer implements BlockEntityRenderer<Lin
     @Override
     public void render(LinearFixtureBlockEntity be, float partialTick, PoseStack poseStack,
                        MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
+        // 1. Skip software additive capsule halo during shader shadow passes or when an Iris shaderpack is active
+        //    (chunk-baked lit T8 tubes still render fullbright emissive and drive native shader HDR bloom).
+        if (HexIrisBridge.isShadowPassActive() || SocketBlockEntityRenderer.isShaderPackActive()) {
+            return;
+        }
+        // 2. Immediate early exit for EXTENSION halves or fixtures with no active lit non-broken slot
+        if (!be.isMain() || !be.hasAnyLitSlot()) {
+            return;
+        }
+
         BlockState state = be.getBlockState();
         if (!(state.getBlock() instanceof LinearFixtureBlock fixture)) {
             return;
         }
-        // Only the MAIN block renders the unified 2-block housing and installed tubes
-        if (state.getValue(LinearFixtureBlock.PART) != LinearFixtureBlock.FixturePart.MAIN) {
-            return;
-        }
 
-        Level level = be.getLevel();
-        Direction mountFace = state.getValue(LinearFixtureBlock.MOUNT_FACE);
-        Direction extendDir = state.getValue(LinearFixtureBlock.EXTEND_DIR);
-        BlockPos mainPos = be.getBlockPos();
-        BlockPos extPos = mainPos.relative(extendDir);
-
-        // Combine block/sky lighting across both halves so the 2-block chassis never darkens at chunk/block seams
-        int combinedLight = packedLight;
-        if (level != null) {
-            int lightA = LevelRenderer.getLightColor(level, mainPos);
-            int lightB = LevelRenderer.getLightColor(level, extPos);
-            int blockL = Math.max(LightTexture.block(lightA), LightTexture.block(lightB));
-            int skyL = Math.max(LightTexture.sky(lightA), LightTexture.sky(lightB));
-            combinedLight = LightTexture.pack(blockL, skyL);
-        }
-
-        Quaternionf basisRot = buildOrientationQuaternion(mountFace, extendDir);
         int slotCount = fixture.getSlotCount();
-
-        poseStack.pushPose();
-        poseStack.translate(0.5f, 0.5f, 0.5f);
-        poseStack.mulPose(basisRot);
-        poseStack.translate(-0.5f, -0.5f, -0.5f);
-
-        // 1. Render fixture chassis housing (normally shaded)
-        PartialModel housingModel = (slotCount >= 2) ? ModModels.DOUBLE_TUBE_FIXTURE : ModModels.SINGLE_TUBE_FIXTURE;
-        renderModel(housingModel.get(), poseStack, bufferSource, state, combinedLight, packedOverlay);
-
-        // 2. Render each installed tube independently in its exact slot position
-        for (int slot = 0; slot < slotCount; slot++) {
-            LinearTubeType type = be.getSlotType(slot);
-            if (type.isEmpty()) {
-                continue;
-            }
-            float slotX = (slotCount == 1) ? 0.0f : (slot == 0 ? -DOUBLE_SLOT_OFFSET_X : DOUBLE_SLOT_OFFSET_X);
-            boolean lit = be.isSlotLit(slot);
-
-            poseStack.pushPose();
-            // Tubes are exported centered at (0.5, 0.5, 0.5); shift to exact slot center (0.5 + slotX, 0.095, 0.0)
-            poseStack.translate(slotX, TUBE_HEIGHT_Y - 0.5f, -0.5f);
-
-            if (type == LinearTubeType.FLUORESCENT) {
-                renderModel(ModModels.FLUORESCENT_TUBE_CAPS.get(), poseStack, bufferSource, state, combinedLight, packedOverlay);
-                if (lit) {
-                    renderModel(ModModels.FLUORESCENT_TUBE_GLASS_LIT.get(), poseStack, bufferSource, state,
-                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-                } else {
-                    renderModel(ModModels.FLUORESCENT_TUBE_GLASS.get(), poseStack, bufferSource, state, combinedLight, packedOverlay);
-                }
-            } else if (type == LinearTubeType.LED) {
-                renderModel(ModModels.LED_TUBE_CAPS.get(), poseStack, bufferSource, state, combinedLight, packedOverlay);
-                if (lit) {
-                    renderModel(ModModels.LED_TUBE_DIFFUSER_LIT.get(), poseStack, bufferSource, state,
-                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-                } else {
-                    renderModel(ModModels.LED_TUBE_DIFFUSER.get(), poseStack, bufferSource, state, combinedLight, packedOverlay);
-                }
-            }
-
-            poseStack.popPose();
-        }
-
-        poseStack.popPose();
-
-        // 3. Distant-only soft radiance bar (STRICTLY 0.0 alpha below 5.0 blocks!)
-        if (be.hasAnyLitSlot()) {
-            renderDistantLinearRadiance(be, mainPos, mountFace, extendDir, slotCount, poseStack, bufferSource);
-        }
-    }
-
-    private static void renderModel(BakedModel model, PoseStack poseStack, MultiBufferSource bufferSource,
-                                    BlockState state, int packedLight, int packedOverlay) {
-        if (model == null) {
-            return;
-        }
-        VertexConsumer consumer = bufferSource.getBuffer(RenderType.cutout());
-        Minecraft.getInstance().getBlockRenderer().getModelRenderer().renderModel(
-                poseStack.last(),
-                consumer,
-                state,
-                model,
-                1.0f, 1.0f, 1.0f,
-                packedLight,
-                packedOverlay
-        );
-    }
-
-    /**
-     * Renders 2 gentle distant-only Gaussian glow sprites spaced along the 2-block glowing bar
-     * (at Main center & Extension center) so distant linear fixtures read clearly across large rooms/yards.
-     * STRICTLY DISABLED (alpha = 0.0) when camera distance to the fixture segment is <= 5.0 blocks!
-     */
-    private static void renderDistantLinearRadiance(LinearFixtureBlockEntity be, BlockPos mainPos,
-                                                    Direction mountFace, Direction extendDir, int slotCount,
-                                                    PoseStack poseStack, MultiBufferSource bufferSource) {
-        Vec3 localA = LinearFixtureBlock.transformLocalPoint(0.5, TUBE_HEIGHT_Y, 0.42, mountFace, extendDir);
-        Vec3 localB = LinearFixtureBlock.transformLocalPoint(0.5, TUBE_HEIGHT_Y, -0.42, mountFace, extendDir);
-        Vec3 worldA = new Vec3(mainPos.getX() + localA.x, mainPos.getY() + localA.y, mainPos.getZ() + localA.z);
-        Vec3 worldB = new Vec3(mainPos.getX() + localB.x, mainPos.getY() + localB.y, mainPos.getZ() + localB.z);
-
-        Vec3 camPos = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
-        // Distance from camera to closest point along the 2-block fixture segment
-        Vec3 closest = closestPointOnSegment(camPos, worldA, worldB);
-        double minDist = camPos.distanceTo(closest);
-
-        // STRICT ZERO CUTOFF below 5.0 blocks — never visible up close!
-        if (minDist <= DISTANT_GLOW_START_BLOCKS) {
-            return;
-        }
-
-        double t = Mth.clamp((minDist - DISTANT_GLOW_START_BLOCKS) / (DISTANT_GLOW_FULL_BLOCKS - DISTANT_GLOW_START_BLOCKS), 0.0, 1.0);
-        float distFade = (float) (t * t * (3.0 - 2.0 * t));
-        if (distFade <= 0.005f) {
-            return;
-        }
-
-        // Compute blended tint & intensity across all currently lit tubes in this fixture
         int litLed = 0;
         int litFluo = 0;
+        int singleLitSlot = -1;
         for (int i = 0; i < slotCount; i++) {
-            if (!be.isSlotLit(i)) continue;
-            if (be.getSlotType(i) == LinearTubeType.LED) litLed++;
-            else if (be.getSlotType(i) == LinearTubeType.FLUORESCENT) litFluo++;
+            if (!be.isSlotLit(i) || be.isSlotBroken(i)) {
+                continue;
+            }
+            LinearTubeType t = be.getSlotType(i);
+            if (t == LinearTubeType.LED) {
+                litLed++;
+                singleLitSlot = i;
+            } else if (t == LinearTubeType.FLUORESCENT) {
+                litFluo++;
+                singleLitSlot = i;
+            }
         }
         int totalLit = litLed + litFluo;
         if (totalLit <= 0) {
             return;
         }
 
-        float ledRatio = (float) litLed / totalLit;
-        int r = Math.round(Mth.lerp(ledRatio, 226.0f, 252.0f));
-        int g = Math.round(Mth.lerp(ledRatio, 247.0f, 254.0f));
-        int b = 255;
+        // 3. Read cached orientation/midpoint vectors directly from BE (0 allocations)
+        be.ensureGeometryCache(state);
+        float lateralX = (slotCount >= 2 && totalLit == 1)
+                ? (singleLitSlot == 0 ? -DOUBLE_SLOT_OFFSET_X : DOUBLE_SLOT_OFFSET_X)
+                : 0.0f;
 
-        float peakAlpha = (totalLit >= 2) ? 0.84f : (litLed > 0 ? 0.78f : 0.72f);
-        int a = Mth.clamp(Math.round(peakAlpha * distFade * 255.0f), 0, 255);
-        if (a <= 2) {
+        float midX = be.getCachedMidX() + be.getCachedLatX() * lateralX;
+        float midY = be.getCachedMidY() + be.getCachedLatY() * lateralX;
+        float midZ = be.getCachedMidZ() + be.getCachedLatZ() * lateralX;
+
+        float ax = be.getCachedAxisX();
+        float ay = be.getCachedAxisY();
+        float az = be.getCachedAxisZ();
+
+        float endAX = midX - ax * TUBE_GLASS_HALF_LENGTH;
+        float endAY = midY - ay * TUBE_GLASS_HALF_LENGTH;
+        float endAZ = midZ - az * TUBE_GLASS_HALF_LENGTH;
+        float endBX = midX + ax * TUBE_GLASS_HALF_LENGTH;
+        float endBY = midY + ay * TUBE_GLASS_HALF_LENGTH;
+        float endBZ = midZ + az * TUBE_GLASS_HALF_LENGTH;
+
+        BlockPos mainPos = be.getBlockPos();
+        Vec3 camPos = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        double camRelX = camPos.x - mainPos.getX();
+        double camRelY = camPos.y - mainPos.getY();
+        double camRelZ = camPos.z - mainPos.getZ();
+
+        // 4. Fast squared-distance check to closest point on the lit tube segment BEFORE billboard math
+        double minDistSq = distanceSqPointToSegment(camRelX, camRelY, camRelZ, endAX, endAY, endAZ, endBX, endBY, endBZ);
+        if (minDistSq <= DISTANT_GLOW_START_SQ || minDistSq >= MAX_HALO_DIST_SQ) {
             return;
         }
 
-        float baseRadius = (totalLit >= 2) ? 0.44f : 0.36f;
-        float halfSize = baseRadius + 0.013f * (float) Math.min(minDist - DISTANT_GLOW_START_BLOCKS, 65.0);
+        double minDist = Math.sqrt(minDistSq);
+        double tFade = Mth.clamp(
+                (minDist - DISTANT_GLOW_START_BLOCKS) / (DISTANT_GLOW_FULL_BLOCKS - DISTANT_GLOW_START_BLOCKS),
+                0.0, 1.0);
+        float distFade = (float) (tFade * tFade * (3.0 - 2.0 * tFade));
+        if (distFade <= 0.005f) {
+            return;
+        }
 
-        Quaternionf camRot = Minecraft.getInstance().getEntityRenderDispatcher().cameraOrientation();
-        VertexConsumer consumer = bufferSource.getBuffer(DISTANT_RADIANCE_TYPE);
+        double toCamX = camRelX - midX;
+        double toCamY = camRelY - midY;
+        double toCamZ = camRelZ - midZ;
+        double midDistSq = toCamX * toCamX + toCamY * toCamY + toCamZ * toCamZ;
+        if (midDistSq < 0.01) {
+            return;
+        }
+        float invMidDist = (float) (1.0 / Math.sqrt(midDistSq));
+        scratchView.set((float) toCamX * invMidDist, (float) toCamY * invMidDist, (float) toCamZ * invMidDist);
 
-        emitDistantSprite(poseStack, consumer, camRot, camPos, mainPos, localA, worldA, halfSize, r, g, b, a);
-        emitDistantSprite(poseStack, consumer, camRot, camPos, mainPos, localB, worldB, halfSize, r, g, b, a);
-    }
+        // 5. Stable perpendicular fallback orthogonal to both tube axis (extendDir) and camera viewDir
+        float mx = be.getCachedMountX();
+        float my = be.getCachedMountY();
+        float mz = be.getCachedMountZ();
+        float mountDotV = mx * scratchView.x + my * scratchView.y + mz * scratchView.z;
+        scratchFallback.set(
+                mx - scratchView.x * mountDotV,
+                my - scratchView.y * mountDotV,
+                mz - scratchView.z * mountDotV
+        );
+        if (scratchFallback.lengthSquared() < 1.0e-6f) {
+            float lx = be.getCachedLatX();
+            float ly = be.getCachedLatY();
+            float lz = be.getCachedLatZ();
+            float latDotV = lx * scratchView.x + ly * scratchView.y + lz * scratchView.z;
+            scratchFallback.set(
+                    lx - scratchView.x * latDotV,
+                    ly - scratchView.y * latDotV,
+                    lz - scratchView.z * latDotV
+            );
+        }
+        scratchFallback.normalize();
 
-    private static void emitDistantSprite(PoseStack poseStack, VertexConsumer consumer, Quaternionf camRot,
-                                          Vec3 camPos, BlockPos mainPos, Vec3 localPt, Vec3 worldPt,
-                                          float halfSize, int r, int g, int b, int a) {
-        Vec3 toCam = camPos.subtract(worldPt);
-        double dist = toCam.length();
-        if (dist < 0.1) return;
-        double invD = 1.0 / dist;
+        // 6. Axial cylindrical side vector R = normalize(A x viewDir) with smooth end-on safeguard (|dot| > 0.96)
+        double absDot = Math.abs(ax * scratchView.x + ay * scratchView.y + az * scratchView.z);
+        scratchSideR.set(
+                ay * scratchView.z - az * scratchView.y,
+                az * scratchView.x - ax * scratchView.z,
+                ax * scratchView.y - ay * scratchView.x
+        );
+        float rLenSq = scratchSideR.lengthSquared();
+        if (rLenSq < 1.0e-10f) {
+            scratchSideR.set(scratchFallback);
+        } else {
+            scratchSideR.mul((float) (1.0 / Math.sqrt(rLenSq)));
+            if (absDot > END_ON_DOT_THRESHOLD) {
+                if (scratchSideR.dot(scratchFallback) < 0.0f) {
+                    scratchFallback.negate();
+                }
+                double tBlend = Mth.clamp((1.0 - absDot) / (1.0 - END_ON_DOT_THRESHOLD), 0.0, 1.0);
+                float smooth = (float) (tBlend * tBlend * (3.0 - 2.0 * tBlend));
+                scratchSideR.set(
+                        Mth.lerp(smooth, scratchFallback.x, scratchSideR.x),
+                        Mth.lerp(smooth, scratchFallback.y, scratchSideR.y),
+                        Mth.lerp(smooth, scratchFallback.z, scratchSideR.z)
+                ).normalize();
+            }
+        }
 
-        // Slight bias toward camera (0.14m) so the fixture chassis doesn't split the distant sprite while walls still occlude cleanly
-        double bx = localPt.x + toCam.x * invD * 0.14;
-        double by = localPt.y + toCam.y * invD * 0.14;
-        double bz = localPt.z + toCam.z * invD * 0.14;
+        // Camera-plane lengthwise cap axis (always orthogonal to viewDir & sideR, aligned with projected A)
+        scratchCapDir.set(
+                scratchView.y * scratchSideR.z - scratchView.z * scratchSideR.y,
+                scratchView.z * scratchSideR.x - scratchView.x * scratchSideR.z,
+                scratchView.x * scratchSideR.y - scratchView.y * scratchSideR.x
+        ).normalize();
 
-        poseStack.pushPose();
-        poseStack.translate(bx, by, bz);
-        poseStack.mulPose(camRot);
+        // Premultiply intensity into vertex RGB with va = 255 (1.0f) for native GL_ONE, GL_ONE ADDITIVE_TRANSPARENCY
+        // paired with our black-background Gaussian RGB + wider pow(glow, 0.35) alpha texture.
+        float ledRatio = (float) litLed / totalLit;
+        float baseR = Mth.lerp(ledRatio, 226.0f, 252.0f);
+        float baseG = Mth.lerp(ledRatio, 247.0f, 254.0f);
+        float baseB = 255.0f;
+
+        float peakIntensity = (totalLit >= 2) ? 0.26f : (litLed > 0 ? 0.23f : 0.21f);
+        float intensity = peakIntensity * distFade;
+        int r = Mth.clamp(Math.round(baseR * intensity), 0, 255);
+        int g = Mth.clamp(Math.round(baseG * intensity), 0, 255);
+        int b = Mth.clamp(Math.round(baseB * intensity), 0, 255);
+        if ((r | g | b) == 0) {
+            return;
+        }
+
+        float baseHalfWidth = (totalLit >= 2) ? 0.44f : 0.34f;
+        float halfWidth = baseHalfWidth + 0.012f * (float) Math.min(minDist - DISTANT_GLOW_START_BLOCKS, 65.0);
+
+        float biasX = scratchView.x * 0.14f;
+        float biasY = scratchView.y * 0.14f;
+        float biasZ = scratchView.z * 0.14f;
+
+        scratchP0.set(endAX + biasX, endAY + biasY, endAZ + biasZ);
+        scratchP1.set(endBX + biasX, endBY + biasY, endBZ + biasZ);
+        scratchCap0.set(
+                scratchP0.x - scratchCapDir.x * halfWidth,
+                scratchP0.y - scratchCapDir.y * halfWidth,
+                scratchP0.z - scratchCapDir.z * halfWidth
+        );
+        scratchCap1.set(
+                scratchP1.x + scratchCapDir.x * halfWidth,
+                scratchP1.y + scratchCapDir.y * halfWidth,
+                scratchP1.z + scratchCapDir.z * halfWidth
+        );
+        scratchSideOff.set(scratchSideR.x * halfWidth, scratchSideR.y * halfWidth, scratchSideR.z * halfWidth);
 
         Matrix4f mat = poseStack.last().pose();
-        consumer.addVertex(mat, -halfSize, -halfSize, 0.0f).setUv(0.0f, 1.0f).setColor(r, g, b, a);
-        consumer.addVertex(mat,  halfSize, -halfSize, 0.0f).setUv(1.0f, 1.0f).setColor(r, g, b, a);
-        consumer.addVertex(mat,  halfSize,  halfSize, 0.0f).setUv(1.0f, 0.0f).setColor(r, g, b, a);
-        consumer.addVertex(mat, -halfSize,  halfSize, 0.0f).setUv(0.0f, 0.0f).setColor(r, g, b, a);
+        VertexConsumer consumer = bufferSource.getBuffer(DISTANT_RADIANCE_TYPE);
 
-        poseStack.popPose();
+        // 3 seamlessly joined quads forming an exact C1-smooth analytical Gaussian capsule:
+        // Left rounded cap [0.0..0.5] + Uniform full-length glass core [0.5..0.5] + Right rounded cap [0.5..1.0]
+        emitCapsuleSegment(mat, consumer, scratchCap0, scratchP0, scratchSideOff, 0.0f, 0.5f, r, g, b);
+        emitCapsuleSegment(mat, consumer, scratchP0,   scratchP1, scratchSideOff, 0.5f, 0.5f, r, g, b);
+        emitCapsuleSegment(mat, consumer, scratchP1, scratchCap1, scratchSideOff, 0.5f, 1.0f, r, g, b);
+    }
+
+    private static void emitCapsuleSegment(Matrix4f mat, VertexConsumer consumer,
+                                           Vector3f start, Vector3f end, Vector3f sideOffset,
+                                           float uStart, float uEnd,
+                                           int r, int g, int b) {
+        float sx0 = start.x - sideOffset.x;
+        float sy0 = start.y - sideOffset.y;
+        float sz0 = start.z - sideOffset.z;
+
+        float ex0 = end.x - sideOffset.x;
+        float ey0 = end.y - sideOffset.y;
+        float ez0 = end.z - sideOffset.z;
+
+        float ex1 = end.x + sideOffset.x;
+        float ey1 = end.y + sideOffset.y;
+        float ez1 = end.z + sideOffset.z;
+
+        float sx1 = start.x + sideOffset.x;
+        float sy1 = start.y + sideOffset.y;
+        float sz1 = start.z + sideOffset.z;
+
+        consumer.addVertex(mat, sx0, sy0, sz0).setColor(r, g, b, 255).setUv(uStart, 1.0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(LightTexture.FULL_BRIGHT).setNormal(0.0f, 1.0f, 0.0f);
+        consumer.addVertex(mat, ex0, ey0, ez0).setColor(r, g, b, 255).setUv(uEnd, 1.0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(LightTexture.FULL_BRIGHT).setNormal(0.0f, 1.0f, 0.0f);
+        consumer.addVertex(mat, ex1, ey1, ez1).setColor(r, g, b, 255).setUv(uEnd, 0.0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(LightTexture.FULL_BRIGHT).setNormal(0.0f, 1.0f, 0.0f);
+        consumer.addVertex(mat, sx1, sy1, sz1).setColor(r, g, b, 255).setUv(uStart, 0.0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(LightTexture.FULL_BRIGHT).setNormal(0.0f, 1.0f, 0.0f);
+    }
+
+    private static double distanceSqPointToSegment(double px, double py, double pz,
+                                                   double ax, double ay, double az,
+                                                   double bx, double by, double bz) {
+        double abx = bx - ax;
+        double aby = by - ay;
+        double abz = bz - az;
+        double lenSq = abx * abx + aby * aby + abz * abz;
+        double t = 0.0;
+        if (lenSq > 1.0e-8) {
+            t = Mth.clamp(((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq, 0.0, 1.0);
+        }
+        double cx = ax + abx * t - px;
+        double cy = ay + aby * t - py;
+        double cz = az + abz * t - pz;
+        return cx * cx + cy * cy + cz * cz;
     }
 
     public static Vec3 closestPointOnSegment(Vec3 p, Vec3 a, Vec3 b) {
@@ -277,14 +351,13 @@ public class LinearFixtureBlockEntityRenderer implements BlockEntityRenderer<Lin
     }
 
     @Override
+    public boolean shouldRenderOffScreen(LinearFixtureBlockEntity be) {
+        return false;
+    }
+
+    @Override
     public AABB getRenderBoundingBox(LinearFixtureBlockEntity be) {
-        BlockPos mainPos = be.getBlockPos();
-        BlockState state = be.getBlockState();
-        if (state.getBlock() instanceof LinearFixtureBlock) {
-            BlockPos partner = LinearFixtureBlock.getPartnerPos(mainPos, state);
-            return new AABB(mainPos).minmax(new AABB(partner)).inflate(1.5);
-        }
-        return new AABB(mainPos).inflate(2.0);
+        return be.getCachedRenderBoundingBox();
     }
 
     private static final class LinearRenderTypes extends RenderType {
@@ -296,18 +369,20 @@ public class LinearFixtureBlockEntityRenderer implements BlockEntityRenderer<Lin
         private static RenderType createDistantRadiance(String name, ResourceLocation texture) {
             return RenderType.create(
                     name,
-                    DefaultVertexFormat.POSITION_TEX_COLOR,
+                    DefaultVertexFormat.NEW_ENTITY,
                     VertexFormat.Mode.QUADS,
-                    256,
+                    512,
                     false,
-                    true,
+                    false, // Unsorted: pure additive blending is order-independent -> zero CPU translucent sorting
                     CompositeState.builder()
-                            .setShaderState(new ShaderStateShard(GameRenderer::getPositionTexColorShader))
+                            .setShaderState(RENDERTYPE_EYES_SHADER)
                             .setTextureState(new TextureStateShard(texture, true, false))
-                            .setTransparencyState(LIGHTNING_TRANSPARENCY)
+                            .setTransparencyState(ADDITIVE_TRANSPARENCY) // GL_ONE, GL_ONE: matches black-bg Gaussian RGB natively
                             .setCullState(NO_CULL)
                             .setDepthTestState(LEQUAL_DEPTH_TEST)
-                            .setWriteMaskState(COLOR_WRITE)
+                            .setWriteMaskState(COLOR_WRITE) // Depth write disabled (color=true, depth=false)
+                            .setLightmapState(LIGHTMAP)
+                            .setOverlayState(OVERLAY)
                             .createCompositeState(false)
             );
         }

@@ -1,5 +1,7 @@
 package com.trd.block.basic.industrial.lighting;
 
+import com.trd.api.components.LampComponent;
+import com.trd.api.components.ModDataComponents;
 import com.trd.api.energy.EnergyNetworkManager;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity;
@@ -9,6 +11,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.RandomSource;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -105,8 +108,8 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
 
     @Override
     public RenderShape getRenderShape(BlockState state) {
-        // Rendered via LinearFixtureBlockEntityRenderer across all 24 exact 3D mounting orientations
-        return RenderShape.ENTITYBLOCK_ANIMATED;
+        // Static chassis + tubes (unlit, fullbright lit, broken) are chunk-baked via LinearFixtureBakedModel across all 24 orientations
+        return RenderShape.MODEL;
     }
 
     // ==================== 3D ORIENTATION BASIS & EXACT VOXELSHAPES ====================
@@ -381,7 +384,7 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
         List<ItemStack> drops = new ArrayList<>();
         drops.add(new ItemStack(this));
         for (int i = 0; i < slotCount; i++) {
-            ItemStack tube = mainBE.getSlotType(i).createStack();
+            ItemStack tube = mainBE.createSlotStack(i);
             if (!tube.isEmpty()) {
                 drops.add(tube);
             }
@@ -400,13 +403,25 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
         BlockEntity be = builder.getOptionalParameter(LootContextParams.BLOCK_ENTITY);
         if (be instanceof LinearFixtureBlockEntity mainBE) {
             for (int i = 0; i < slotCount; i++) {
-                ItemStack tube = mainBE.getSlotType(i).createStack();
+                ItemStack tube = mainBE.createSlotStack(i);
                 if (!tube.isEmpty()) {
                     drops.add(tube);
                 }
             }
         }
         return drops;
+    }
+
+    @Override
+    protected void randomTick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
+        super.randomTick(state, level, pos, random);
+        // Strictly execute ONLY on MAIN half so 2-block fixtures never double-tick
+        if (state.getValue(PART) != FixturePart.MAIN) {
+            return;
+        }
+        if (level.getBlockEntity(pos) instanceof LinearFixtureBlockEntity mainBE) {
+            mainBE.applyRandomTickWear(level, pos, state);
+        }
     }
 
     // ==================== UNIFIED PER-SLOT TUBE INSERTION & EXTRACTION ====================
@@ -425,10 +440,15 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
         if (stack.getItem() instanceof LinearTubeItem tubeItem && !player.isShiftKeyDown()) {
             int targetSlot = findEmptySlot(mainBE, preferredSlot);
             if (targetSlot < 0) {
+                // If all slots are full and the targeted slot holds a burned-out tube, pop it out cleanly
+                if (mainBE.isSlotBroken(preferredSlot) && tryExtractTube(mainBE, preferredSlot, level, pos, player)) {
+                    return ItemInteractionResult.sidedSuccess(level.isClientSide());
+                }
                 return ItemInteractionResult.CONSUME;
             }
             if (!level.isClientSide()) {
-                mainBE.insertTube(targetSlot, tubeItem.getTubeType());
+                LampComponent comp = stack.getOrDefault(ModDataComponents.LAMP_DATA.get(), LampComponent.DEFAULT);
+                mainBE.insertTube(targetSlot, tubeItem.getTubeType(), comp.durability(), comp.isBroken());
                 if (!player.isCreative()) {
                     stack.shrink(1);
                 }
@@ -438,8 +458,8 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
             return ItemInteractionResult.sidedSuccess(level.isClientSide());
         }
 
-        // 2. Shift + right-click with any item -> extract tube
-        if (player.isShiftKeyDown()) {
+        // 2. Shift + right-click with any item, or right-clicking a broken tube -> extract tube
+        if (player.isShiftKeyDown() || mainBE.isSlotBroken(preferredSlot)) {
             if (tryExtractTube(mainBE, preferredSlot, level, pos, player)) {
                 return ItemInteractionResult.sidedSuccess(level.isClientSide());
             }
@@ -503,13 +523,17 @@ public class LinearFixtureBlock extends Block implements EntityBlock {
         }
 
         if (!level.isClientSide()) {
-            LinearTubeType removed = mainBE.extractTube(slotToExtract);
-            ItemStack tubeStack = removed.createStack();
+            boolean wasBroken = mainBE.isSlotBroken(slotToExtract);
+            ItemStack tubeStack = mainBE.extractTubeStack(slotToExtract);
             if (!tubeStack.isEmpty() && !player.addItem(tubeStack)) {
                 player.drop(tubeStack, false);
             }
-            level.playSound(null, pos, SoundEvents.LANTERN_HIT, SoundSource.BLOCKS, 0.65f, 1.4f);
-            level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.45f, 0.95f);
+            if (wasBroken) {
+                level.playSound(null, pos, SoundEvents.GLASS_BREAK, SoundSource.BLOCKS, 0.65f, 1.2f);
+            } else {
+                level.playSound(null, pos, SoundEvents.LANTERN_HIT, SoundSource.BLOCKS, 0.65f, 1.4f);
+                level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.45f, 0.95f);
+            }
         }
         return true;
     }

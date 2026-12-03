@@ -1,7 +1,26 @@
 {
-    "parent": "trd:block/floodlight_drum",
-    "textures": {
-        "0": "trd:block/floodlight_lit",
-        "particle": "trd:block/floodlight_lit"
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/floodlight_particle"
+  },
+  "children": {
+    "housing": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/floodlight_drum.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout"
+    },
+    "lens": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/floodlight_drum_lens.obj",
+      "mtl_override": "trd:models/block/floodlight_lit.mtl",
+      "flip_v": true,
+      "automatic_culling": false,
+      "shade_quads": false,
+      "emissive_ambient": true,
+      "render_type": "minecraft:cutout"
     }
+  }
 }

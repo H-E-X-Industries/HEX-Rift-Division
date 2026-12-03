@@ -1,5 +1,7 @@
 package com.trd.block.basic.industrial.lighting;
 
+import com.trd.api.components.LampComponent;
+import com.trd.api.components.ModDataComponents;
 import com.trd.item.ModItems;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -51,6 +53,24 @@ public enum LinearTubeType {
     public ItemStack createStack() {
         Item item = getItem();
         return item != null ? new ItemStack(item) : ItemStack.EMPTY;
+    }
+
+    /**
+     * Creates a tube ItemStack preserving runtime durability and broken state via {@link LampComponent}.
+     * Untouched full-durability tubes omit the component so they stack cleanly with newly crafted tubes.
+     */
+    public ItemStack createStack(float durability, boolean broken) {
+        Item item = getItem();
+        if (item == null) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack stack = new ItemStack(item);
+        float clamped = Math.max(0.0f, Math.min(1.0f, durability));
+        boolean isBroken = broken || clamped <= 0.0f;
+        if (isBroken || clamped < 0.9999f) {
+            stack.set(ModDataComponents.LAMP_DATA.get(), new LampComponent(isBroken ? 0.0f : clamped, isBroken));
+        }
+        return stack;
     }
 
     public static LinearTubeType fromId(int id) {
