@@ -335,6 +335,74 @@ public final class LampOpticsHelper {
         return 0.0f;
     }
 
+    /**
+     * Calibrated per-bounce energy retention specifically for multi-bounce Floodlight 2.0 specular chains
+     * (leaving E27/T8 {@link #getSurfaceReflectivity} untouched):
+     * <ul>
+     *   <li>High-reflectance opaque ice ({@code packed_ice}, {@code blue_ice}): {@code 0.82f}</li>
+     *   <li>Mirrors &amp; diamond/netherite blocks: {@code 0.78f}</li>
+     *   <li>Reflective metals ({@code iron_block}, gold, copper, industrial steel/metals): {@code 0.72f}</li>
+     *   <li>Smooth quartz &amp; glazed terracotta: {@code 0.62f}</li>
+     *   <li>All non-reflective solid blocks ({@code tinted_glass}, stone, concrete, wood, etc.): {@code 0.0f}</li>
+     * </ul>
+     */
+    public static float getFloodlightBounceReflectivity(BlockState state) {
+        Block block = state.getBlock();
+
+        // Priority 1 hard absorber: NEVER reflects
+        if (state.is(Blocks.TINTED_GLASS)) {
+            return 0.0f;
+        }
+
+        // High-reflectance solid opaque ice (packed_ice, blue_ice)
+        if (state.is(Blocks.BLUE_ICE) || state.is(Blocks.PACKED_ICE)) {
+            return 0.82f;
+        }
+
+        // High-reflectance crystals & mirrors
+        if (state.is(Blocks.DIAMOND_BLOCK) || state.is(Blocks.NETHERITE_BLOCK)) {
+            return 0.78f;
+        }
+
+        // Reflective metals (iron, gold, copper, steel/industrial metal blocks)
+        if (state.is(Blocks.IRON_BLOCK) || state.is(Blocks.GOLD_BLOCK)
+                || state.is(Blocks.COPPER_BLOCK) || state.is(Blocks.WAXED_COPPER_BLOCK)
+                || state.is(Blocks.EMERALD_BLOCK)
+                || state.is(Blocks.AMETHYST_BLOCK) || state.is(Blocks.BUDDING_AMETHYST)
+                || state.is(BlockTags.ANVIL)
+                || state.is(Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE)
+                || state.is(Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE)) {
+            return 0.72f;
+        }
+
+        // Smooth quartz & glazed terracotta
+        if (state.is(Blocks.SMOOTH_QUARTZ) || state.is(Blocks.QUARTZ_BLOCK)
+                || state.is(Blocks.QUARTZ_PILLAR) || state.is(Blocks.QUARTZ_BRICKS)
+                || block instanceof GlazedTerracottaBlock) {
+            return 0.62f;
+        }
+
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id != null) {
+            String path = id.getPath();
+            if (!path.contains("ore") && !path.contains("raw_") && !path.contains("oxidized") && !path.contains("weathered")) {
+                if (path.contains("mirror")) {
+                    return 0.78f;
+                }
+                if (path.contains("steel") || path.contains("iron") || path.contains("aluminum")
+                        || path.contains("titanium") || path.contains("chrome") || path.contains("silver")
+                        || path.contains("brass") || path.contains("bronze") || path.contains("copper")
+                        || path.contains("gold") || path.contains("zinc") || path.contains("tin")
+                        || path.contains("tungsten") || path.contains("nickel")) {
+                    return 0.72f;
+                }
+            }
+        }
+
+        // Rough opaque surfaces (stone, concrete, wood, dirt, wool, unpainted paintable_wire): stop immediately
+        return 0.0f;
+    }
+
     // ==================== E27 & T8 PHYSICS RAY BUNDLE SOLVERS ====================
 
     /**

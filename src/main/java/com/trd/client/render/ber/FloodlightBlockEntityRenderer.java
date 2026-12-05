@@ -1,110 +1,110 @@
 package com.trd.client.render.ber;
 
 import com.hex.hexrender.direct.HexIrisBridge;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
 import com.trd.block.entity.industrial.lighting.FloodlightBlockEntity;
 import com.trd.client.render.FlywheelFallbackHelper;
 import com.trd.client.render.flywheel.ModModels;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 /**
  * 3D Block Entity Renderer for industrial swiveling searchlights (Floodlight 2.0).
- * Uses the exact shared {@link FloodlightBlockEntity#composeMountQuaternion} and optical geometry constants
- * ({@link FloodlightBlockEntity#DRUM_PIVOT_Y}, {@link FloodlightBlockEntity#LENS_LOCAL_Z},
- * {@link FloodlightBlockEntity#LENS_VISUAL_RADIUS}, {@link FloodlightBlockEntity#CONE_DIVERGENCE_TAN})
- * so the visual volumetric cone, hard optical clipping, and ground light footprint stay 100% aligned.
+ * Uses the exact shared {@link FloodlightBlockEntity#getBeamOrigin} and
+ * {@link FloodlightBlockEntity#computeBeamBasis} helpers so the visual volumetric beam,
+ * hard optical clipping, and ground light footprint stay 100% aligned.
  *
- * Volumetric beam visuals:
- *  - Natural 8.0° searchlight cone width matching the real ground light swath (never a thin laser needle)
- *  - Soft Gaussian cross-section (4 concentric Gaussian-weighted shells + 4-strip broad Gaussian ribbon)
- *  - Strict optical clipping per sector with sharp obstacle-cliff snapping (zero mesh leaking through walls/tinted_glass/packed_ice)
- *  - Airy ~0.18 peak center glow near lens, 0.08-block emergence, per-ring Fresnel (0.40 floor), < 0.60b-only proximity fade
- *  - Crisp airy secondary reflected volumetric cone + Gaussian ribbon off packed_ice, blue_ice, and polished metals
- *  - Zero per-frame heap allocations, sortOnUpload = false, NO_DEPTH_WRITE, HexIrisBridge shadow-pass guard.
+ * Dual-path volumetric beam architecture (zero per-frame heap allocations):
+ *  - Path A (Vanilla): Custom per-pixel GLSL core shader {@code trd:floodlight_beam} with
+ *    ZERO vanilla fog, per-pixel Fresnel ({@code ndv^2.2}), analytical Gaussian discs, IGN dithering,
+ *    and {@code (1 - c^2)} 3-shell straight frustums + {@code c^2} 18 geometrically spaced axial discs.
+ *  - Path B (Iris / Photon Shaders): Same straight {@code (1 - c^2)} cones (5 concentric translucent shells,
+ *    zero vertex Fresnel) + {@code c^2} 18 geometric axial discs using pure noise-free procedural textures
+ *    on Iris-safe {@code RENDERTYPE_EYES_SHADER} ({@code gbuffers_spidereyes}) + {@code TRANSLUCENT_TRANSPARENCY}.
+ *  - All beam geometry and {@code camLocal} share one consistent unrotated block-local coordinate space.
+ *  - {@code sortOnUpload = false}, {@code NO_DEPTH_WRITE}, and {@link HexIrisBridge#isShadowPassActive()} guards.
  */
 public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<FloodlightBlockEntity> {
 
-    // Warm industrial searchlight mist tint (~0.76 luminance so low per-vertex alphas stay silky without banding)
-    private static final int MIST_R = 196;
-    private static final int MIST_G = 190;
-    private static final int MIST_B = 172;
+    // Warm-white halogen searchlight tint: RGB(1.00, 0.96, 0.85)
+    private static final float HALOGEN_R = 1.00f;
+    private static final float HALOGEN_G = 0.96f;
+    private static final float HALOGEN_B = 0.85f;
+    private static final int HALOGEN_R_BYTE = 255;
+    private static final int HALOGEN_G_BYTE = 245;
+    private static final int HALOGEN_B_BYTE = 217;
 
-    private static final int SIDES = 32;
-    private static final int RINGS = 10; // 10 axial slices (no end-cap) -> smooth cubic ease-out, zero Mach banding
-    private static final int SHELLS = 4;
-    private static final float NEAR_FADE_BLOCKS = 0.08f;
-    private static final float TAIL_ZERO_FRAC = 0.96f; // Reaches exact (0,0,0,0) with zero slope before far tip
-    private static final float CONE_NORMAL_SLOPE = FloodlightBlockEntity.CONE_DIVERGENCE_TAN;
+    // 24 radial segments x 1 straight axial span (per-pixel GLSL / texture handles axial smoothness)
+    private static final int SIDES = 24;
+    private static final int DISC_COUNT = 44;
+    private static final float DISC_SPACING_POWER = 1.28f;
 
-    // Camera proximity fade applies ONLY when camera sits directly inside the beam core (< 0.60 blocks from axis)
-    private static final float CAM_PROX_MIN_DIST = 0.12f;
-    private static final float CAM_PROX_MAX_DIST = 0.60f;
+    // Path A (Vanilla GLSL): 3 concentric straight hollow frustums (~1.2x punchy near-field balance)
+    private static final float[] VANILLA_SHELL_RADII   = { 0.45f, 0.75f, 1.00f };
+    private static final float[] VANILLA_SHELL_WEIGHTS = { 0.11f, 0.075f, 0.048f };
 
-    // Soft Fresnel view-angle floor: never lets steep close-up angles crush cone walls to zero alpha
-    private static final float FRESNEL_FLOOR = 0.40f;
-    private static final float FRESNEL_RANGE = 1.0f - FRESNEL_FLOOR;
+    // Path B (Iris / Photon fallback): 5 concentric straight hollow frustums (zero vertex Fresnel)
+    private static final float[] SHADER_SHELL_RADII    = { 0.30f, 0.50f, 0.70f, 0.86f, 1.00f };
+    private static final float[] SHADER_SHELL_WEIGHTS  = { 0.066f, 0.058f, 0.046f, 0.031f, 0.019f };
 
-    // Sharp obstacle-edge threshold (blocks): snap across wall/pillar edges instead of smearing diagonal mesh through blockers
-    private static final float SHARP_CLIFF_THRESHOLD = 3.5f;
+    // Normalized integrated axial disc intensity (~0.28 total volume across 44 tightly overlapping slices,
+    // clearly legible over illuminated green grass when looking straight down the shaft from behind/above the drum)
+    private static final float DISC_TOTAL_VANILLA_CLIPPED = 0.28f;
+    private static final float DISC_TOTAL_VANILLA_OPEN    = 0.30f;
+    private static final float DISC_TOTAL_SHADER_CLIPPED  = 0.28f;
+    private static final float DISC_TOTAL_SHADER_OPEN     = 0.30f;
 
-    // 10 distance-anchored axial slices (11 ring stops) for crisp 0.08b emergence & seamless open-air far tail dissolution
-    private static final float[] RING_DISTS = {
-            0.00f, 0.08f, 0.50f, 1.80f, 5.00f, 12.00f, 20.00f, 28.00f, 36.00f, 43.00f, 50.00f
-    };
-
-    private static final int REFL_SIDES = 16;
-    private static final int REFL_RINGS = 8; // 8 axial slices on secondary reflected cone (no end-cap)
-    private static final int REFL_SHELLS = 3;
+    private static final float CONE_TAN = FloodlightBlockEntity.CONE_DIVERGENCE_TAN;
+    private static final float REFL_CONE_TAN = CONE_TAN * 0.65f;
+    private static final float MAX_PRIMARY_RADIUS = 100.0f;
+    private static final float REFL_MAX_RADIUS = 1.55f;
     private static final float MAX_REFL_RANGE = 28.0f;
-    private static final float[] REFL_RING_DISTS = {
-            0.00f, 0.08f, 0.60f, 2.20f, 5.50f, 10.50f, 16.50f, 22.50f, MAX_REFL_RANGE
-    };
+    private static final float HIT_PLANE_BIAS = 0.04f;
 
+    // Camera proximity fade applies ONLY when camera sits directly inside the tight beam core (< 0.50 blocks from axis)
+    private static final float CAM_PROX_MIN_DIST = 0.10f;
+    private static final float CAM_PROX_MAX_DIST = 0.50f;
+
+    // Open-air vs. obstacle-clipped shader constants (mirroring floodlight_beam.fsh)
+    private static final float NEAR_FADE_T = 0.045f;
+    private static final float NEAR_ATTEN_MIN = 0.70f;
+    private static final float NEAR_ATTEN_SPAN = 0.30f;
+    private static final float NEAR_ATTEN_END_T = 0.28f;
+    private static final float OPEN_AIR_ZERO_T = 0.88f;
+    private static final float CLIPPED_END_FEATHER_T = 0.84f;
+    private static final float CLIPPED_FALLBACK_MAX_V = 0.36f;
+    private static final float ARC_FALLBACK_UV = 0.50f;
+
+    // Precomputed lookup tables (zero trig / pow allocations per frame)
     private static final float[] COS_TABLE = new float[SIDES];
     private static final float[] SIN_TABLE = new float[SIDES];
-    private static final float[] REFL_COS = new float[REFL_SIDES];
-    private static final float[] REFL_SIN = new float[REFL_SIDES];
+    private static final float[] DISC_FRACS = new float[DISC_COUNT];
+    private static final float[] DISC_DELTAS = new float[DISC_COUNT];
 
-    // 4 Gaussian-weighted nested cone shells + broad 4-strip Gaussian axial ribbon (~0.18 peak center glow, wide soft shoulders)
-    // All per-vertex alphas stay <= 11/255 (~0.043 < 0.10) so Photon's gbuffers_lightning never renders opaque cones
-    private static final float[] SHELL_FACTORS = { 0.38f, 0.62f, 0.82f, 1.00f };
-    private static final int[] BASE_ALPHAS     = { 8,     9,     7,     4     };
-    private static final float RIBBON_CENTER_ALPHA = 11.0f;
-    private static final float RIBBON_SHOULDER_FRAC = 0.45f; // Broad bell-curve shoulder at 45% radius
-    private static final float RIBBON_SHOULDER_GAIN = 0.62f; // exp(-2.4 * 0.45^2) ~ 0.62 -> smooth Gaussian, no thin needle
-
-    private static final float[] REFL_SHELL_FACTORS = { 0.45f, 0.74f, 1.00f };
-    private static final int[] REFL_BASE_ALPHAS     = { 10,    8,     5     };
-    private static final float REFL_RIBBON_ALPHA    = 12.0f;
-
-    // Unsorted, NO_DEPTH_WRITE, NO_CULL additive beam RenderType (zero CPU sort spikes)
-    private static final RenderType FLOODLIGHT_BEAM_TYPE = BeamRenderTypes.createVolumetricBeam();
-
-    // Reusable per-renderer scratch state (single-threaded render thread -> zero heap allocations per frame)
+    // Reusable per-renderer scratch objects (single-threaded render thread -> zero heap allocations per frame)
     private final Quaternionf scratchMountQuat = new Quaternionf();
     private final Quaternionf scratchYawQuat = new Quaternionf();
     private final Quaternionf scratchPitchQuat = new Quaternionf();
-    private final float[] scratchSideDistances = new float[SIDES];
-    private final float[][] scratchRingFresnel = new float[RINGS + 1][SIDES];
-    private final float[][] scratchReflFresnel = new float[REFL_RINGS + 1][REFL_SIDES];
-    private final Vector3f scratchReflDir = new Vector3f();
-    private final Vector3f scratchReflRight = new Vector3f();
-    private final Vector3f scratchReflUp = new Vector3f();
+    private final Vector3f scratchOrigin = new Vector3f();
+    private final Vector3f scratchDir = new Vector3f();
+    private final Vector3f scratchRight = new Vector3f();
+    private final Vector3f scratchUp = new Vector3f();
 
     static {
         for (int i = 0; i < SIDES; i++) {
@@ -112,10 +112,11 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
             COS_TABLE[i] = (float) Math.cos(angle);
             SIN_TABLE[i] = (float) Math.sin(angle);
         }
-        for (int i = 0; i < REFL_SIDES; i++) {
-            double angle = (2.0 * Math.PI * i) / REFL_SIDES;
-            REFL_COS[i] = (float) Math.cos(angle);
-            REFL_SIN[i] = (float) Math.sin(angle);
+        for (int i = 0; i < DISC_COUNT; i++) {
+            float f0 = (float) Math.pow(i / (float) DISC_COUNT, DISC_SPACING_POWER);
+            float f1 = (float) Math.pow((i + 1) / (float) DISC_COUNT, DISC_SPACING_POWER);
+            DISC_FRACS[i] = (float) Math.pow((i + 0.5f) / (float) DISC_COUNT, DISC_SPACING_POWER);
+            DISC_DELTAS[i] = f1 - f0;
         }
     }
 
@@ -137,7 +138,7 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
 
         poseStack.pushPose();
 
-        // 1. Align with MOUNT_FACE using the exact shared quaternion from FloodlightBlockEntity (100% aligned with server optics)
+        // 1. Align with MOUNT_FACE using the exact shared quaternion from FloodlightBlockEntity
         if (mountFace != Direction.UP) {
             poseStack.translate(0.5f, 0.5f, 0.5f);
             FloodlightBlockEntity.composeMountQuaternion(mountFace, scratchMountQuat);
@@ -163,33 +164,570 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
         BakedModel drumModel = isLit ? ModModels.FLOODLIGHT_DRUM_LIT.get() : ModModels.FLOODLIGHT_DRUM.get();
         FlywheelFallbackHelper.renderBakedModel(drumModel, poseStack, bufferSource, state, packedLight, packedOverlay);
 
-        // Skip volumetric beam & arc during Iris shader shadow passes
+        boolean useCustomShader = false;
         if (isLit && !shadowPass) {
-            VertexConsumer beamConsumer = bufferSource.getBuffer(FLOODLIGHT_BEAM_TYPE);
-            renderElectricArc(poseStack, beamConsumer, be);
+            useCustomShader = FloodlightBeamShaders.useVanillaCustomShader();
+            renderElectricArc(poseStack, bufferSource, be, useCustomShader);
+        }
 
-            if (be.getBeamDistance() > 0.1f) {
-                float intensityFactor = be.getEffectiveLightLevel() / 15.0f;
-                renderVolumetricBeam(poseStack, beamConsumer, be, intensityFactor);
+        // Return PoseStack to pure unrotated block-local space: (0, 0, 0) = be.getBlockPos()
+        poseStack.popPose();
+
+        if (!isLit || shadowPass) {
+            return;
+        }
+
+        float baseIntensity = be.getEffectiveLightLevel() / 15.0f;
+        if (baseIntensity <= 0.01f) {
+            return;
+        }
+
+        // Rain atmospheric scatter boost: 1.0 + 0.35 * rain
+        float rain = (be.getLevel() != null) ? Mth.clamp(be.getLevel().getRainLevel(partialTick), 0.0f, 1.0f) : 0.0f;
+        float weatherBoost = 1.0f + 0.35f * rain;
+
+        // Exact camera position in unrotated block-local space: camLocal = cameraPos - blockOrigin (0 allocations)
+        Vec3 camWorld = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        BlockPos bp = be.getBlockPos();
+        float camLocalX = (float) (camWorld.x - bp.getX());
+        float camLocalY = (float) (camWorld.y - bp.getY());
+        float camLocalZ = (float) (camWorld.z - bp.getZ());
+
+        // 4. Primary straight dual-primitive volumetric beam (unrotated block-local space)
+        float maxRange = (float) FloodlightBlockEntity.MAX_DISTANCE;
+        float hitDist = be.getCenterDistance();
+        if (hitDist > 0.12f) {
+            boolean isClipped = be.centerHitWall;
+            float segLen = isClipped ? hitDist : Math.min(hitDist, maxRange);
+
+            FloodlightBlockEntity.getBeamOrigin(BlockPos.ZERO, mountFace, renderYaw, renderPitch, scratchMountQuat, scratchOrigin);
+            FloodlightBlockEntity.computeBeamBasis(mountFace, renderYaw, renderPitch, scratchMountQuat, scratchDir, scratchRight, scratchUp);
+
+            renderDualPathBeamSegment(
+                    poseStack, bufferSource,
+                    scratchOrigin.x, scratchOrigin.y, scratchOrigin.z,
+                    scratchDir.x, scratchDir.y, scratchDir.z,
+                    scratchRight.x, scratchRight.y, scratchRight.z,
+                    scratchUp.x, scratchUp.y, scratchUp.z,
+                    camLocalX, camLocalY, camLocalZ,
+                    FloodlightBlockEntity.LENS_VISUAL_RADIUS,
+                    CONE_TAN,
+                    MAX_PRIMARY_RADIUS,
+                    segLen,
+                    maxRange,
+                    isClipped,
+                    be.centerHitWall,
+                    be.centerHitNx, be.centerHitNy, be.centerHitNz,
+                    baseIntensity * weatherBoost,
+                    useCustomShader
+            );
+        }
+
+        // 5. Multi-bounce specular reflected straight beams (up to MAX_BOUNCES = 3 coherent reflections)
+        int reflCount = Math.min(be.reflectedSegmentCount, FloodlightBlockEntity.MAX_BOUNCES);
+        for (int i = 0; i < reflCount; i++) {
+            FloodlightBlockEntity.ReflectedSegment seg = be.reflectedSegments[i];
+            if (seg == null || seg.distance <= 0.35f || seg.intensity <= 0.05f) {
+                continue;
+            }
+            float reflIntensity = baseIntensity * seg.intensity * weatherBoost;
+            if (reflIntensity <= 0.03f) {
+                continue;
+            }
+            scratchDir.set(seg.dirX, seg.dirY, seg.dirZ);
+            if (scratchDir.lengthSquared() < 1.0e-5f) {
+                continue;
+            }
+            scratchDir.normalize();
+
+            // Build orthonormal (right, up) with exact handedness (right x up = -dir) matching primary beam
+            if (Math.abs(scratchDir.y) < 0.92f) {
+                scratchUp.set(0.0f, 1.0f, 0.0f);
+            } else {
+                scratchUp.set(1.0f, 0.0f, 0.0f);
+            }
+            scratchRight.set(scratchDir).cross(scratchUp).normalize();
+            scratchUp.set(scratchRight).cross(scratchDir).normalize();
+
+            boolean reflClipped = seg.hitWall;
+            float reflSegLen = Math.min(seg.distance, MAX_REFL_RANGE);
+            float reflStartRadius = Mth.clamp(
+                    FloodlightBlockEntity.LENS_VISUAL_RADIUS + seg.traveledBefore * CONE_TAN * 0.35f,
+                    0.24f, 0.85f
+            );
+
+            renderDualPathBeamSegment(
+                    poseStack, bufferSource,
+                    seg.originX, seg.originY, seg.originZ,
+                    scratchDir.x, scratchDir.y, scratchDir.z,
+                    scratchRight.x, scratchRight.y, scratchRight.z,
+                    scratchUp.x, scratchUp.y, scratchUp.z,
+                    camLocalX, camLocalY, camLocalZ,
+                    reflStartRadius,
+                    REFL_CONE_TAN,
+                    REFL_MAX_RADIUS,
+                    reflSegLen,
+                    MAX_REFL_RANGE,
+                    reflClipped,
+                    seg.hitWall,
+                    seg.hitNx, seg.hitNy, seg.hitNz,
+                    reflIntensity,
+                    useCustomShader
+            );
+        }
+    }
+
+    /**
+     * Renders one perfectly straight volumetric beam segment using view-angle crossfaded dual primitives:
+     * concentric straight hollow frustums + 44 tightly overlapping perpendicular Gaussian discs ({@code NO_CULL}).
+     * When {@code hitWall} is true, cone generators project strictly onto the struck wall plane and
+     * axial discs maintain wall clearance so no mesh vertices or quads can penetrate behind solid walls.
+     */
+    private void renderDualPathBeamSegment(PoseStack poseStack, MultiBufferSource bufferSource,
+                                           float ox, float oy, float oz,
+                                           float dx, float dy, float dz,
+                                           float rx, float ry, float rz,
+                                           float ux, float uy, float uz,
+                                           float camX, float camY, float camZ,
+                                           float rStart, float coneTan, float maxVisualRadius,
+                                           float segLen, float maxRange,
+                                           boolean isClipped, boolean hitWall,
+                                           float hitNx, float hitNy, float hitNz,
+                                           float intensity, boolean useCustomShader) {
+        if (segLen <= 0.10f || intensity <= 0.005f) {
+            return;
+        }
+
+        // Camera position relative to beam axis
+        float relCamX = camX - ox;
+        float relCamY = camY - oy;
+        float relCamZ = camZ - oz;
+        float camAlong = relCamX * dx + relCamY * dy + relCamZ * dz;
+        float pxOff = relCamX - dx * camAlong;
+        float pyOff = relCamY - dy * camAlong;
+        float pzOff = relCamZ - dz * camAlong;
+        float perpDist = Mth.sqrt(pxOff * pxOff + pyOff * pyOff + pzOff * pzOff);
+
+        // Cone wall proximity fade ONLY when physically inside the lit air shaft (camAlong > 0.15) —
+        // NEVER behind/over the drum (camAlong <= 0.15), and NEVER suppressing axial discs!
+        float coneProximityFade = 1.0f;
+        if (camAlong > 0.15f && camAlong < segLen + 0.20f && perpDist < CAM_PROX_MAX_DIST) {
+            float u = Mth.clamp((perpDist - CAM_PROX_MIN_DIST) / (CAM_PROX_MAX_DIST - CAM_PROX_MIN_DIST), 0.0f, 1.0f);
+            coneProximityFade = u * u * (3.0f - 2.0f * u);
+        }
+        float coneEffectiveIntensity = intensity * coneProximityFade;
+
+        // Validate solid-obstacle hit plane (outward normal oriented back toward the beam origin: dDotN < 0)
+        boolean hasHitPlane = false;
+        float pnx = 0.0f, pny = 0.0f, pnz = 0.0f;
+        float dClipMax = segLen;
+        float planePtX = 0.0f, planePtY = 0.0f, planePtZ = 0.0f;
+        float dDotN = 0.0f;
+        if (hitWall) {
+            float nLenSq = hitNx * hitNx + hitNy * hitNy + hitNz * hitNz;
+            if (nLenSq > 0.25f) {
+                float invNLen = 1.0f / Mth.sqrt(nLenSq);
+                pnx = hitNx * invNLen;
+                pny = hitNy * invNLen;
+                pnz = hitNz * invNLen;
+                dDotN = dx * pnx + dy * pny + dz * pnz;
+                if (dDotN > 0.0f) {
+                    pnx = -pnx;
+                    pny = -pny;
+                    pnz = -pnz;
+                    dDotN = -dDotN;
+                }
+                if (dDotN < -1.0e-3f) {
+                    hasHitPlane = true;
+                    dClipMax = Math.max(0.05f, segLen - HIT_PLANE_BIAS);
+                    planePtX = ox + dx * dClipMax;
+                    planePtY = oy + dy * dClipMax;
+                    planePtZ = oz + dz * dClipMax;
+                }
             }
         }
 
-        poseStack.popPose();
+        // Exact continuous near-field axial alignment c (using span = min(segLen * 0.35, 6.0)):
+        // - Standing directly behind, above, or in front of the drum yields c = 0.94..1.00 -> discWeight = 1.0!
+        // - Standing sideways along the shaft (>= 7 blocks off-axis) yields c <= 0.65 -> discWeight = 0.0 (ZERO side rings)!
+        // - Smoothly bridges the cone Fresnel drop-off across c = 0.70..0.90 with zero dead zone.
+        float nearRefSpan = Math.min(segLen * 0.35f, 6.0f);
+        float dAlong;
+        if (camAlong < 0.0f) {
+            dAlong = nearRefSpan - camAlong;
+        } else if (camAlong > segLen) {
+            dAlong = (camAlong - segLen) + nearRefSpan;
+        } else {
+            dAlong = nearRefSpan;
+        }
+        float cLen = Mth.sqrt(dAlong * dAlong + perpDist * perpDist);
+        float c = cLen > 1.0e-4f ? Mth.clamp(dAlong / cLen, 0.0f, 1.0f) : 1.0f;
 
-        // Secondary attenuated specular reflected beam cone in world-aligned block space
-        if (isLit && !shadowPass && be.hasReflectedBeam && be.reflDistance > 0.35f && be.reflIntensity > 0.05f) {
-            float intensityFactor = (be.getEffectiveLightLevel() / 15.0f) * be.reflIntensity;
-            if (intensityFactor > 0.03f) {
-                VertexConsumer beamConsumer = bufferSource.getBuffer(FLOODLIGHT_BEAM_TYPE);
-                renderReflectedBeam(poseStack, beamConsumer, be, intensityFactor);
+        float coneWeight = 0.35f + 0.65f * smoothstep(0.99f, 0.82f, c);
+        float discWeight = smoothstep(0.70f, 0.90f, c);
+
+        PoseStack.Pose pose = poseStack.last();
+        Matrix4f mat = pose.pose();
+        int clippedFlag = isClipped ? 1 : 0;
+        float clampedStartR = Math.min(rStart, maxVisualRadius);
+
+        // =========================================================================
+        // 1. CONCENTRIC STRAIGHT HOLLOW FRUSTUMS (CULL front, hit-plane clipped)
+        // =========================================================================
+        if (coneWeight > 0.01f && coneEffectiveIntensity > 0.005f) {
+            VertexConsumer coneConsumer = bufferSource.getBuffer(FloodlightBeamShaders.coneType(useCustomShader));
+            float[] shellRadii = useCustomShader ? VANILLA_SHELL_RADII : SHADER_SHELL_RADII;
+            float[] shellWeights = useCustomShader ? VANILLA_SHELL_WEIGHTS : SHADER_SHELL_WEIGHTS;
+
+            // In Path B fallback (floodlight_beam_cone.png), stop V early for obstacle-clipped beams and feather last 16% to alpha=0
+            float vEnd = useCustomShader
+                    ? 1.0f
+                    : (isClipped ? Math.min(CLIPPED_FALLBACK_MAX_V, 0.50f * (segLen / Math.max(1.0f, maxRange))) : 1.0f);
+            float vNear = vEnd * NEAR_ATTEN_END_T;
+            float vFeather = vEnd * CLIPPED_END_FEATHER_T;
+
+            for (int shell = 0; shell < shellRadii.length; shell++) {
+                float shellScale = shellRadii[shell];
+                float shellIntensity = coneEffectiveIntensity * coneWeight * shellWeights[shell];
+                if (shellIntensity <= 0.001f) {
+                    continue;
+                }
+
+                int cr, cg, cb, ca;
+                if (useCustomShader) {
+                    // Split intensity evenly across RGB and A via sqrt -> ~15-bit precision in NEW_ENTITY ubyte color!
+                    float root = Mth.sqrt(Mth.clamp(shellIntensity, 0.0f, 1.0f));
+                    cr = Mth.clamp(Math.round(HALOGEN_R * root * 255.0f), 0, 255);
+                    cg = Mth.clamp(Math.round(HALOGEN_G * root * 255.0f), 0, 255);
+                    cb = Mth.clamp(Math.round(HALOGEN_B * root * 255.0f), 0, 255);
+                    ca = Mth.clamp(Math.round(root * 255.0f), 0, 255);
+                } else {
+                    // Path B (Iris/Photon translucent): pure warm-white RGB + low translucent alpha (zero vertex Fresnel)
+                    cr = HALOGEN_R_BYTE;
+                    cg = HALOGEN_G_BYTE;
+                    cb = HALOGEN_B_BYTE;
+                    ca = Mth.clamp(Math.round(shellIntensity * 255.0f), 0, 255);
+                }
+                if (ca == 0) {
+                    continue;
+                }
+
+                float r0 = clampedStartR * shellScale;
+                float rMaxShell = maxVisualRadius * shellScale;
+                float shellSlope = coneTan * shellScale;
+
+                for (int side = 0; side < SIDES; side++) {
+                    int nextSide = (side + 1) % SIDES;
+                    float cosA = COS_TABLE[side], sinA = SIN_TABLE[side];
+                    float cosB = COS_TABLE[nextSide], sinB = SIN_TABLE[nextSide];
+
+                    float ax = rx * cosA + ux * sinA;
+                    float ay = ry * cosA + uy * sinA;
+                    float az = rz * cosA + uz * sinA;
+                    float bx = rx * cosB + ux * sinB;
+                    float by = ry * cosB + uy * sinB;
+                    float bz = rz * cosB + uz * sinB;
+
+                    float dEndA = hasHitPlane
+                            ? projectConeRayToHitPlane(dClipMax, dDotN, r0, rMaxShell, shellSlope, ax * pnx + ay * pny + az * pnz)
+                            : segLen;
+                    float dEndB = hasHitPlane
+                            ? projectConeRayToHitPlane(dClipMax, dDotN, r0, rMaxShell, shellSlope, bx * pnx + by * pny + bz * pnz)
+                            : segLen;
+
+                    float r1A = Math.min(r0 + dEndA * shellSlope, rMaxShell);
+                    float r1B = Math.min(r0 + dEndB * shellSlope, rMaxShell);
+
+                    float slopeA = (r1A - r0) / dEndA;
+                    float slopeB = (r1B - r0) / dEndB;
+                    float invNormLenA = 1.0f / Mth.sqrt(1.0f + slopeA * slopeA);
+                    float invNormLenB = 1.0f / Mth.sqrt(1.0f + slopeB * slopeB);
+
+                    // Exact outward radial unit normals per frustum edge (zero wobble/noise)
+                    float nAx = (ax - slopeA * dx) * invNormLenA;
+                    float nAy = (ay - slopeA * dy) * invNormLenA;
+                    float nAz = (az - slopeA * dz) * invNormLenA;
+                    float nBx = (bx - slopeB * dx) * invNormLenB;
+                    float nBy = (by - slopeB * dy) * invNormLenB;
+                    float nBz = (bz - slopeB * dz) * invNormLenB;
+
+                    float uA = side / (float) SIDES;
+                    float uB = (side + 1) / (float) SIDES;
+
+                    float endAx = ox + dx * dEndA + r1A * ax;
+                    float endAy = oy + dy * dEndA + r1A * ay;
+                    float endAz = oz + dz * dEndA + r1A * az;
+                    float endBx = ox + dx * dEndB + r1B * bx;
+                    float endBy = oy + dy * dEndB + r1B * by;
+                    float endBz = oz + dz * dEndB + r1B * bz;
+
+                    if (useCustomShader) {
+                        // Outward CCW winding for (right x up = -dir): (d0,A) -> (d1,A) -> (d1,B) -> (d0,B)
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                ox + r0 * ax, oy + r0 * ay, oz + r0 * az,
+                                cr, cg, cb, ca, uA, 0.0f, 0, clippedFlag, nAx, nAy, nAz, true);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                endAx, endAy, endAz,
+                                cr, cg, cb, ca, uA, vEnd, 0, clippedFlag, nAx, nAy, nAz, true);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                endBx, endBy, endBz,
+                                cr, cg, cb, ca, uB, vEnd, 0, clippedFlag, nBx, nBy, nBz, true);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                ox + r0 * bx, oy + r0 * by, oz + r0 * bz,
+                                cr, cg, cb, ca, uB, 0.0f, 0, clippedFlag, nBx, nBy, nBz, true);
+                    } else {
+                        // Path B (Iris/Photon): attenuate near-lens span (t = 0..0.28) by 30%, keeping mid/far intact
+                        int caNear = Math.round(ca * NEAR_ATTEN_MIN);
+                        float dNearA = dEndA * NEAR_ATTEN_END_T;
+                        float dNearB = dEndB * NEAR_ATTEN_END_T;
+                        float rNearA = Math.min(r0 + dNearA * shellSlope, rMaxShell);
+                        float rNearB = Math.min(r0 + dNearB * shellSlope, rMaxShell);
+
+                        float nearAx = ox + dx * dNearA + rNearA * ax;
+                        float nearAy = oy + dy * dNearA + rNearA * ay;
+                        float nearAz = oz + dz * dNearA + rNearA * az;
+                        float nearBx = ox + dx * dNearB + rNearB * bx;
+                        float nearBy = oy + dy * dNearB + rNearB * by;
+                        float nearBz = oz + dz * dNearB + rNearB * bz;
+
+                        // Span 1: 0.0 -> 0.28 (caNear -> ca)
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                ox + r0 * ax, oy + r0 * ay, oz + r0 * az,
+                                cr, cg, cb, caNear, uA, 0.0f, 0, clippedFlag, nAx, nAy, nAz, false);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                nearAx, nearAy, nearAz,
+                                cr, cg, cb, ca, uA, vNear, 0, clippedFlag, nAx, nAy, nAz, false);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                nearBx, nearBy, nearBz,
+                                cr, cg, cb, ca, uB, vNear, 0, clippedFlag, nBx, nBy, nBz, false);
+                        emitBeamVertex(coneConsumer, pose, mat,
+                                ox + r0 * bx, oy + r0 * by, oz + r0 * bz,
+                                cr, cg, cb, caNear, uB, 0.0f, 0, clippedFlag, nBx, nBy, nBz, false);
+
+                        if (!isClipped) {
+                            // Span 2 (open air): 0.28 -> 1.0 (full mid/far brightness; texture fades to 0 at tip)
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    nearAx, nearAy, nearAz,
+                                    cr, cg, cb, ca, uA, vNear, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    endAx, endAy, endAz,
+                                    cr, cg, cb, ca, uA, vEnd, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    endBx, endBy, endBz,
+                                    cr, cg, cb, ca, uB, vEnd, 0, clippedFlag, nBx, nBy, nBz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    nearBx, nearBy, nearBz,
+                                    cr, cg, cb, ca, uB, vNear, 0, clippedFlag, nBx, nBy, nBz, false);
+                        } else {
+                            // Obstacle-clipped: Span 2 (0.28 -> 0.84) full alpha, Span 3 (0.84 -> 1.0) smooth feather to 0
+                            float dMidA = dEndA * CLIPPED_END_FEATHER_T;
+                            float dMidB = dEndB * CLIPPED_END_FEATHER_T;
+                            float rMidA = Math.min(r0 + dMidA * shellSlope, rMaxShell);
+                            float rMidB = Math.min(r0 + dMidB * shellSlope, rMaxShell);
+
+                            float midAx = ox + dx * dMidA + rMidA * ax;
+                            float midAy = oy + dy * dMidA + rMidA * ay;
+                            float midAz = oz + dz * dMidA + rMidA * az;
+                            float midBx = ox + dx * dMidB + rMidB * bx;
+                            float midBy = oy + dy * dMidB + rMidB * by;
+                            float midBz = oz + dz * dMidB + rMidB * bz;
+
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    nearAx, nearAy, nearAz,
+                                    cr, cg, cb, ca, uA, vNear, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    midAx, midAy, midAz,
+                                    cr, cg, cb, ca, uA, vFeather, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    midBx, midBy, midBz,
+                                    cr, cg, cb, ca, uB, vFeather, 0, clippedFlag, nBx, nBy, nBz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    nearBx, nearBy, nearBz,
+                                    cr, cg, cb, ca, uB, vNear, 0, clippedFlag, nBx, nBy, nBz, false);
+
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    midAx, midAy, midAz,
+                                    cr, cg, cb, ca, uA, vFeather, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    endAx, endAy, endAz,
+                                    cr, cg, cb, 0, uA, vEnd, 0, clippedFlag, nAx, nAy, nAz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    endBx, endBy, endBz,
+                                    cr, cg, cb, 0, uB, vEnd, 0, clippedFlag, nBx, nBy, nBz, false);
+                            emitBeamVertex(coneConsumer, pose, mat,
+                                    midBx, midBy, midBz,
+                                    cr, cg, cb, ca, uB, vFeather, 0, clippedFlag, nBx, nBy, nBz, false);
+                        }
+                    }
+                }
             }
+        }
+
+        // =========================================================================
+        // 2. 44 DENSE GEOMETRIC AXIAL DISCS (c = 0.70..0.90, NO_CULL both faces)
+        // =========================================================================
+        if (discWeight > 0.01f) {
+            VertexConsumer discConsumer = bufferSource.getBuffer(FloodlightBeamShaders.discType(useCustomShader));
+            float discTotal = useCustomShader
+                    ? (isClipped ? DISC_TOTAL_VANILLA_CLIPPED : DISC_TOTAL_VANILLA_OPEN)
+                    : (isClipped ? DISC_TOTAL_SHADER_CLIPPED : DISC_TOTAL_SHADER_OPEN);
+            float discScaleBase = intensity * discWeight * discTotal;
+
+            for (int i = 0; i < DISC_COUNT; i++) {
+                float frac = DISC_FRACS[i];
+                float axial = calculateAxialFactor(frac, isClipped);
+                if (axial <= 0.001f) {
+                    continue;
+                }
+
+                float d = segLen * frac;
+                float cx = ox + dx * d;
+                float cy = oy + dy * d;
+                float cz = oz + dz * d;
+                float rad = Math.min(clampedStartR + d * coneTan, maxVisualRadius);
+
+                // Strictly keep every axial disc on the front side of any struck solid wall so quads never bleed through
+                if (hasHitPlane) {
+                    float distToPlane = (cx - planePtX) * pnx + (cy - planePtY) * pny + (cz - planePtZ) * pnz;
+                    if (distToPlane < Math.max(0.08f, rad * 0.85f)) {
+                        continue;
+                    }
+                }
+
+                // Shortened per-disc camera proximity fade: keeps first 1-2m visible behind/beside the drum
+                // while preventing a quad from clipping directly into the camera face
+                float cdx = camX - cx;
+                float cdy = camY - cy;
+                float cdz = camZ - cz;
+                float dCam = Mth.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+                float camDiscFade = smoothstep(0.25f, 1.05f, dCam);
+                if (camDiscFade <= 0.001f) {
+                    continue;
+                }
+
+                // Matching near-lens opacity softening (0.70 -> 1.00 across frac = 0..0.28)
+                float nearAtten = NEAR_ATTEN_MIN + NEAR_ATTEN_SPAN * smoothstep(0.0f, NEAR_ATTEN_END_T, frac);
+                float sliceIntensity = discScaleBase * DISC_DELTAS[i] * axial * nearAtten * camDiscFade;
+                if (sliceIntensity <= 0.0004f) {
+                    continue;
+                }
+
+                int cr, cg, cb, ca;
+                if (useCustomShader) {
+                    // Split intensity evenly across RGB and A via sqrt -> smooth high-precision IGN dithering
+                    float root = Mth.sqrt(Mth.clamp(sliceIntensity, 0.0f, 1.0f));
+                    cr = Mth.clamp(Math.round(HALOGEN_R * root * 255.0f), 0, 255);
+                    cg = Mth.clamp(Math.round(HALOGEN_G * root * 255.0f), 0, 255);
+                    cb = Mth.clamp(Math.round(HALOGEN_B * root * 255.0f), 0, 255);
+                    ca = Mth.clamp(Math.round(root * 255.0f), 0, 255);
+                } else {
+                    cr = HALOGEN_R_BYTE;
+                    cg = HALOGEN_G_BYTE;
+                    cb = HALOGEN_B_BYTE;
+                    ca = Mth.clamp(Math.round(sliceIntensity * 255.0f), 0, 255);
+                }
+                if (ca == 0) {
+                    continue;
+                }
+
+                float rrx = rx * rad, rry = ry * rad, rrz = rz * rad;
+                float uux = ux * rad, uuy = uy * rad, uuz = uz * rad;
+
+                emitBeamVertex(discConsumer, pose, mat,
+                        cx - rrx - uux, cy - rry - uuy, cz - rrz - uuz,
+                        cr, cg, cb, ca, 0.0f, 0.0f, 1, clippedFlag, dx, dy, dz, useCustomShader);
+                emitBeamVertex(discConsumer, pose, mat,
+                        cx + rrx - uux, cy + rry - uuy, cz + rrz - uuz,
+                        cr, cg, cb, ca, 1.0f, 0.0f, 1, clippedFlag, dx, dy, dz, useCustomShader);
+                emitBeamVertex(discConsumer, pose, mat,
+                        cx + rrx + uux, cy + rry + uuy, cz + rrz + uuz,
+                        cr, cg, cb, ca, 1.0f, 1.0f, 1, clippedFlag, dx, dy, dz, useCustomShader);
+                emitBeamVertex(discConsumer, pose, mat,
+                        cx - rrx + uux, cy - rry + uuy, cz - rrz + uuz,
+                        cr, cg, cb, ca, 0.0f, 1.0f, 1, clippedFlag, dx, dy, dz, useCustomShader);
+            }
+        }
+    }
+
+    /**
+     * Intersects one radial cone generator (with optional {@code rMaxShell} cylindrical cap) against the
+     * struck wall plane {@code (planePt, N)} and clamps cleanly to {@code [0.05, dClipMax]} so zero far
+     * vertices can ever protrude behind an angled solid wall.
+     */
+    private static float projectConeRayToHitPlane(float dClipMax, float dDotN,
+                                                  float r0, float rMaxShell, float shellSlope, float rDotN) {
+        float dEnd = dClipMax;
+        float denom = dDotN + shellSlope * rDotN;
+        if (denom < -1.0e-4f) {
+            float dHit = (dClipMax * dDotN - r0 * rDotN) / denom;
+            dEnd = Mth.clamp(dHit, 0.05f, dClipMax);
+        }
+        if (r0 + dEnd * shellSlope > rMaxShell) {
+            float dHitCyl = dClipMax - (rMaxShell * rDotN) / dDotN;
+            dEnd = Mth.clamp(dHitCyl, 0.05f, dClipMax);
+        }
+        return dEnd;
+    }
+
+    /**
+     * GLSL-equivalent Hermite smoothstep supporting both ascending ({@code edge0 < edge1})
+     * and descending ({@code edge0 > edge1}) transitions.
+     */
+    private static float smoothstep(float edge0, float edge1, float x) {
+        float t = Mth.clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    /**
+     * Exact axial falloff matching {@code floodlight_beam.fsh} (Mode 0 & Mode 1):
+     * near-lens {@code smoothstep(0, 0.045, t)} paired with open-air zero-slope cubic fade reaching
+     * exact {@code 0.0} at {@code t = 0.88}, or obstacle-clipped gentle decay with {@code smoothstep(1.0, 0.84, t)} end-feather.
+     */
+    private static float calculateAxialFactor(float t, boolean isClipped) {
+        float clampedT = Mth.clamp(t, 0.0f, 1.0f);
+        float nearFade = smoothstep(0.0f, NEAR_FADE_T, clampedT);
+        if (isClipped) {
+            float endSoft = smoothstep(1.0f, CLIPPED_END_FEATHER_T, clampedT);
+            return nearFade * (1.0f - 0.35f * clampedT) * endSoft;
+        }
+        if (clampedT >= OPEN_AIR_ZERO_T) {
+            return 0.0f;
+        }
+        float u = Mth.clamp(clampedT / OPEN_AIR_ZERO_T, 0.0f, 1.0f);
+        float inv = 1.0f - u;
+        return nearFade * inv * inv * inv;
+    }
+
+    private static void emitBeamVertex(VertexConsumer consumer, PoseStack.Pose pose, Matrix4f mat,
+                                       float x, float y, float z,
+                                       int r, int g, int b, int a,
+                                       float u, float v, int modeX, int modeY,
+                                       float nx, float ny, float nz, boolean useCustomShader) {
+        if (useCustomShader) {
+            // Path A (trd:floodlight_beam): UV1 carries flat ivec2 vMode = (modeX, modeY)
+            consumer.addVertex(mat, x, y, z)
+                    .setColor(r, g, b, a)
+                    .setUv(u, v)
+                    .setUv1(modeX, modeY)
+                    .setLight(LightTexture.FULL_BRIGHT)
+                    .setNormal(pose, nx, ny, nz);
+        } else {
+            // Path B (Iris/Photon fallback): standard NO_OVERLAY + FULL_BRIGHT
+            consumer.addVertex(mat, x, y, z)
+                    .setColor(r, g, b, a)
+                    .setUv(u, v)
+                    .setOverlay(OverlayTexture.NO_OVERLAY)
+                    .setLight(LightTexture.FULL_BRIGHT)
+                    .setNormal(pose, nx, ny, nz);
         }
     }
 
     /**
      * Compact, subtle incandescent arc inside the parabolic reflector (kept small so it never plugs the lens).
      */
-    private void renderElectricArc(PoseStack poseStack, VertexConsumer consumer, FloodlightBlockEntity be) {
+    private void renderElectricArc(PoseStack poseStack, MultiBufferSource bufferSource,
+                                   FloodlightBlockEntity be, boolean useCustomShader) {
+        VertexConsumer consumer = bufferSource.getBuffer(FloodlightBeamShaders.arcType(useCustomShader));
         float arcX = 0.5f;
         float arcY = FloodlightBlockEntity.DRUM_PIVOT_Y;
         float arcZ = 0.395f;
@@ -197,510 +735,86 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
         long time = be.getLevel() != null ? be.getLevel().getGameTime() : 0L;
         float flicker = (float) Math.sin(time * 1.5) * 0.0025f;
 
-        renderArcCube(poseStack, consumer,
+        renderArcCube(poseStack, consumer, useCustomShader,
                 arcX - 0.010f + flicker, arcY - 0.010f, arcZ - 0.010f,
                 arcX + 0.010f + flicker, arcY + 0.010f, arcZ + 0.010f,
                 255, 252, 238, 175);
 
-        renderArcCube(poseStack, consumer,
+        renderArcCube(poseStack, consumer, useCustomShader,
                 arcX - 0.020f + flicker, arcY - 0.020f, arcZ - 0.020f,
                 arcX + 0.020f + flicker, arcY + 0.020f, arcZ + 0.020f,
                 255, 230, 118, 90);
 
-        renderArcCube(poseStack, consumer,
+        renderArcCube(poseStack, consumer, useCustomShader,
                 arcX - 0.032f, arcY - 0.032f, arcZ - 0.032f,
                 arcX + 0.032f, arcY + 0.032f, arcZ + 0.032f,
                 255, 176, 48, 36);
     }
 
-    private void renderArcCube(PoseStack poseStack, VertexConsumer consumer,
+    private void renderArcCube(PoseStack poseStack, VertexConsumer consumer, boolean useCustomShader,
                                float minX, float minY, float minZ,
                                float maxX, float maxY, float maxZ,
                                int r, int g, int b, int a) {
-        Matrix4f mat = poseStack.last().pose();
-
-        consumer.addVertex(mat, minX, minY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, maxY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, minY, minZ).setColor(r, g, b, a);
-
-        consumer.addVertex(mat, maxX, minY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, minY, maxZ).setColor(r, g, b, a);
-
-        consumer.addVertex(mat, maxX, minY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, minY, maxZ).setColor(r, g, b, a);
-
-        consumer.addVertex(mat, minX, minY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, maxY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, minY, minZ).setColor(r, g, b, a);
-
-        consumer.addVertex(mat, minX, maxY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, maxY, minZ).setColor(r, g, b, a);
-
-        consumer.addVertex(mat, minX, minY, maxZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, minX, minY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, minY, minZ).setColor(r, g, b, a);
-        consumer.addVertex(mat, maxX, minY, maxZ).setColor(r, g, b, a);
-    }
-
-    /**
-     * Renders an airy, see-through 8.0° volumetric light cone projecting along local -Z with:
-     *  - Soft Gaussian radial cross-section (4 Gaussian shells + 4-strip broad Gaussian axial ribbon)
-     *  - Immediate 0.08-block near-lens emergence right outside the protective grille (crisp at 1-5 blocks)
-     *  - Exact per-ring local view-angle Fresnel with 0.40 floor (never collapses to zero alpha up close)
-     *  - Camera proximity fade strictly when < 0.60 blocks from the beam centerline
-     *  - Hard optical per-sector occlusion clipping driven by the exact shared optics solver
-     *  - Quadratic far-range dissolution (zero allocations per frame).
-     */
-    private void renderVolumetricBeam(PoseStack poseStack, VertexConsumer consumer,
-                                      FloodlightBlockEntity be, float intensity) {
-        Matrix4f mat = poseStack.last().pose();
-
-        final float originX = 0.5f;
-        final float originY = FloodlightBlockEntity.DRUM_PIVOT_Y;
-        final float originZ = FloodlightBlockEntity.LENS_LOCAL_Z;
-
-        final float startRadius = FloodlightBlockEntity.LENS_VISUAL_RADIUS;
-        final float coneTan = FloodlightBlockEntity.CONE_DIVERGENCE_TAN;
-        final float maxRange = (float) FloodlightBlockEntity.MAX_DISTANCE;
-        final float invMaxRange = 1.0f / maxRange;
-
-        // 1. Exact local drum-space camera position via rigid ModelView transpose inverse: c_local = -R^T * t (0 allocs)
-        float tx = mat.m30(), ty = mat.m31(), tz = mat.m32();
-        float camLocalX = -(mat.m00() * tx + mat.m01() * ty + mat.m02() * tz);
-        float camLocalY = -(mat.m10() * tx + mat.m11() * ty + mat.m12() * tz);
-        float camLocalZ = -(mat.m20() * tx + mat.m21() * ty + mat.m22() * tz);
-
-        float dxCam = camLocalX - originX;
-        float dyCam = camLocalY - originY;
-        float perpDist = Mth.sqrt(dxCam * dxCam + dyCam * dyCam);
-        float camAxial = originZ - camLocalZ;
-        float maxBeamDist = be.getBeamDistance();
-
-        // Camera proximity fade ONLY when camera is physically inside the core beam (< 0.60 blocks from centerline)
-        float proximityFade = 1.0f;
-        if (camAxial > -0.35f && camAxial < maxBeamDist + 0.50f && perpDist < CAM_PROX_MAX_DIST) {
-            float u = Mth.clamp((perpDist - CAM_PROX_MIN_DIST) / (CAM_PROX_MAX_DIST - CAM_PROX_MIN_DIST), 0.0f, 1.0f);
-            proximityFade = u * u * (3.0f - 2.0f * u);
-        }
-        float effectiveIntensity = intensity * proximityFade;
-        if (effectiveIntensity <= 0.01f) {
-            return;
-        }
-
-        // 2. Hard optical per-side reach from the 8 symmetric optics sectors (snap across sharp obstacle cliffs!)
-        float[] sectors = be.sectorDistances;
-        float centerDist = be.getCenterDistance();
-        for (int side = 0; side < SIDES; side++) {
-            float sectorF = (side * (float) FloodlightBlockEntity.SECTOR_COUNT) / (float) SIDES;
-            int s0 = ((int) sectorF) & 7;
-            int s1 = (s0 + 1) & 7;
-            float frac = sectorF - (int) sectorF;
-            float d0 = sectors[s0];
-            float d1 = sectors[s1];
-            if (Math.abs(d0 - d1) > SHARP_CLIFF_THRESHOLD) {
-                scratchSideDistances[side] = (frac < 0.5f) ? d0 : d1;
-            } else {
-                scratchSideDistances[side] = Mth.lerp(frac, d0, d1);
-            }
-        }
-
-        // 3. Precompute exact per-ring local view-angle Fresnel with 0.40 floor (never zeroes close-range walls!)
-        for (int ring = 0; ring <= RINGS; ring++) {
-            float stopDist = RING_DISTS[ring];
-            float[] row = scratchRingFresnel[ring];
-            for (int side = 0; side < SIDES; side++) {
-                float d = Math.min(stopDist, scratchSideDistances[side]);
-                float rMid = (startRadius + d * coneTan) * 0.72f;
-                float ca = COS_TABLE[side];
-                float sa = SIN_TABLE[side];
-                float vx = camLocalX - (originX + rMid * ca);
-                float vy = camLocalY - (originY + rMid * sa);
-                float vz = camLocalZ - (originZ - d);
-                float vLen = Mth.sqrt(vx * vx + vy * vy + vz * vz);
-                float ndotv = vLen > 1.0e-4f
-                        ? Math.abs((ca * vx + sa * vy + CONE_NORMAL_SLOPE * vz) / vLen)
-                        : 0.6f;
-                float clamped = Mth.clamp(ndotv, 0.0f, 1.0f);
-                row[side] = FRESNEL_FLOOR + FRESNEL_RANGE * (clamped * Mth.sqrt(clamped));
-            }
-        }
-
-        // 4. Broad 4-strip Gaussian camera-aligned axial ribbon (0 -> shoulder -> center -> shoulder -> 0)
-        //    Strictly clipped to centerDist so it NEVER pokes through tinted_glass, packed_ice, or solid walls!
-        if (centerDist > 0.10f) {
-            float ribX;
-            float ribY;
-            if (perpDist > 1.0e-4f) {
-                float invPerp = 1.0f / perpDist;
-                ribX = dyCam * invPerp;
-                ribY = -dxCam * invPerp;
-            } else {
-                ribX = 1.0f;
-                ribY = 0.0f;
-            }
-            float ribbonMaxAlpha = RIBBON_CENTER_ALPHA * effectiveIntensity;
-            float shoulderMaxAlpha = ribbonMaxAlpha * RIBBON_SHOULDER_GAIN;
-
-            for (int ring = 0; ring < RINGS; ring++) {
-                float d0 = Math.min(RING_DISTS[ring], centerDist);
-                float d1 = (ring == RINGS - 1) ? centerDist : Math.min(RING_DISTS[ring + 1], centerDist);
-                if (d1 <= d0 + 1.0e-4f) {
-                    continue;
-                }
-
-                float g0 = Math.min(1.0f, d0 * invMaxRange);
-                float g1 = Math.min(1.0f, d1 * invMaxRange);
-                float inv0 = calculateTailInv(g0);
-                float inv1 = calculateTailInv(g1);
-                int cA0 = calculateMistAlpha(d0, inv0, ribbonMaxAlpha);
-                int cA1 = calculateMistAlpha(d1, inv1, ribbonMaxAlpha);
-                int sA0 = calculateMistAlpha(d0, inv0, shoulderMaxAlpha);
-                int sA1 = calculateMistAlpha(d1, inv1, shoulderMaxAlpha);
-                if ((cA0 | cA1 | sA0 | sA1) == 0) {
-                    continue;
-                }
-
-                // Modulate RGB by inv alongside alpha by inv^2 -> exact additive inv^3 cubic ease-out, zero quantization shelf
-                int r0c = Math.round(MIST_R * inv0), g0c = Math.round(MIST_G * inv0), b0c = Math.round(MIST_B * inv0);
-                int r1c = Math.round(MIST_R * inv1), g1c = Math.round(MIST_G * inv1), b1c = Math.round(MIST_B * inv1);
-
-                float w0 = startRadius + d0 * coneTan;
-                float w1 = startRadius + d1 * coneTan;
-                float sw0 = w0 * RIBBON_SHOULDER_FRAC;
-                float sw1 = w1 * RIBBON_SHOULDER_FRAC;
-                float z0 = originZ - d0;
-                float z1 = originZ - d1;
-
-                // Strip 1: Left outer edge (0) -> Left shoulder (sA)
-                consumer.addVertex(mat, originX - ribX * w0,  originY - ribY * w0,  z0).setColor(0,   0,   0,   0);
-                consumer.addVertex(mat, originX - ribX * sw0, originY - ribY * sw0, z0).setColor(r0c, g0c, b0c, sA0);
-                consumer.addVertex(mat, originX - ribX * sw1, originY - ribY * sw1, z1).setColor(r1c, g1c, b1c, sA1);
-                consumer.addVertex(mat, originX - ribX * w1,  originY - ribY * w1,  z1).setColor(0,   0,   0,   0);
-
-                // Strip 2: Left shoulder (sA) -> Center (cA)
-                consumer.addVertex(mat, originX - ribX * sw0, originY - ribY * sw0, z0).setColor(r0c, g0c, b0c, sA0);
-                consumer.addVertex(mat, originX,              originY,              z0).setColor(r0c, g0c, b0c, cA0);
-                consumer.addVertex(mat, originX,              originY,              z1).setColor(r1c, g1c, b1c, cA1);
-                consumer.addVertex(mat, originX - ribX * sw1, originY - ribY * sw1, z1).setColor(r1c, g1c, b1c, sA1);
-
-                // Strip 3: Center (cA) -> Right shoulder (sA)
-                consumer.addVertex(mat, originX,              originY,              z0).setColor(r0c, g0c, b0c, cA0);
-                consumer.addVertex(mat, originX + ribX * sw0, originY + ribY * sw0, z0).setColor(r0c, g0c, b0c, sA0);
-                consumer.addVertex(mat, originX + ribX * sw1, originY + ribY * sw1, z1).setColor(r1c, g1c, b1c, sA1);
-                consumer.addVertex(mat, originX,              originY,              z1).setColor(r1c, g1c, b1c, cA1);
-
-                // Strip 4: Right shoulder (sA) -> Right outer edge (0)
-                consumer.addVertex(mat, originX + ribX * sw0, originY + ribY * sw0, z0).setColor(r0c, g0c, b0c, sA0);
-                consumer.addVertex(mat, originX + ribX * w0,  originY + ribY * w0,  z0).setColor(0,   0,   0,   0);
-                consumer.addVertex(mat, originX + ribX * w1,  originY + ribY * w1,  z1).setColor(0,   0,   0,   0);
-                consumer.addVertex(mat, originX + ribX * sw1, originY + ribY * sw1, z1).setColor(r1c, g1c, b1c, sA1);
-            }
-        }
-
-        // 5. Four Gaussian-weighted volumetric cone shells with strict hard optical clipping & 10-slice cubic tail fade
-        for (int shell = 0; shell < SHELLS; shell++) {
-            float shellRatio = SHELL_FACTORS[shell];
-            float shellMaxAlpha = BASE_ALPHAS[shell] * effectiveIntensity;
-            if (shellMaxAlpha < 0.35f) continue;
-
-            float r0 = startRadius * (0.76f + 0.24f * shellRatio);
-            boolean clipToCenter = (shell == 0);
-
-            for (int ring = 0; ring < RINGS; ring++) {
-                float stop0 = RING_DISTS[ring];
-                float stop1 = RING_DISTS[ring + 1];
-                boolean isLastRing = (ring == RINGS - 1);
-                float[] fresnelRow0 = scratchRingFresnel[ring];
-                float[] fresnelRow1 = scratchRingFresnel[ring + 1];
-
-                for (int side = 0; side < SIDES; side++) {
-                    int nextSide = (side + 1) % SIDES;
-
-                    float distA = clipToCenter
-                            ? Math.min(scratchSideDistances[side], centerDist)
-                            : scratchSideDistances[side];
-                    float distB = clipToCenter
-                            ? Math.min(scratchSideDistances[nextSide], centerDist)
-                            : scratchSideDistances[nextSide];
-                    if (distA <= 0.08f && distB <= 0.08f) continue;
-
-                    float d0A = Math.min(stop0, distA);
-                    float d1A = isLastRing ? distA : Math.min(stop1, distA);
-                    float d0B = Math.min(stop0, distB);
-                    float d1B = isLastRing ? distB : Math.min(stop1, distB);
-                    if (d1A <= d0A + 1.0e-4f && d1B <= d0B + 1.0e-4f) continue;
-
-                    float inv0A = calculateTailInv(Math.min(1.0f, d0A * invMaxRange));
-                    float inv1A = calculateTailInv(Math.min(1.0f, d1A * invMaxRange));
-                    float inv0B = calculateTailInv(Math.min(1.0f, d0B * invMaxRange));
-                    float inv1B = calculateTailInv(Math.min(1.0f, d1B * invMaxRange));
-
-                    int a0A = calculateMistAlpha(d0A, inv0A, shellMaxAlpha * fresnelRow0[side]);
-                    int a1A = calculateMistAlpha(d1A, inv1A, shellMaxAlpha * fresnelRow1[side]);
-                    int a0B = calculateMistAlpha(d0B, inv0B, shellMaxAlpha * fresnelRow0[nextSide]);
-                    int a1B = calculateMistAlpha(d1B, inv1B, shellMaxAlpha * fresnelRow1[nextSide]);
-                    if ((a0A | a1A | a0B | a1B) == 0) continue;
-
-                    int r0A = Math.round(MIST_R * inv0A), g0A = Math.round(MIST_G * inv0A), b0A = Math.round(MIST_B * inv0A);
-                    int r1A = Math.round(MIST_R * inv1A), g1A = Math.round(MIST_G * inv1A), b1A = Math.round(MIST_B * inv1A);
-                    int r0B = Math.round(MIST_R * inv0B), g0B = Math.round(MIST_G * inv0B), b0B = Math.round(MIST_B * inv0B);
-                    int r1B = Math.round(MIST_R * inv1B), g1B = Math.round(MIST_G * inv1B), b1B = Math.round(MIST_B * inv1B);
-
-                    float rad0A = r0 + d0A * coneTan * shellRatio;
-                    float rad1A = r0 + d1A * coneTan * shellRatio;
-                    float rad0B = r0 + d0B * coneTan * shellRatio;
-                    float rad1B = r0 + d1B * coneTan * shellRatio;
-
-                    float z0A = originZ - d0A;
-                    float z1A = originZ - d1A;
-                    float z0B = originZ - d0B;
-                    float z1B = originZ - d1B;
-
-                    float cosA = COS_TABLE[side];
-                    float sinA = SIN_TABLE[side];
-                    float cosB = COS_TABLE[nextSide];
-                    float sinB = SIN_TABLE[nextSide];
-
-                    consumer.addVertex(mat, originX + rad0A * cosA, originY + rad0A * sinA, z0A).setColor(r0A, g0A, b0A, a0A);
-                    consumer.addVertex(mat, originX + rad0B * cosB, originY + rad0B * sinB, z0B).setColor(r0B, g0B, b0B, a0B);
-                    consumer.addVertex(mat, originX + rad1B * cosB, originY + rad1B * sinB, z1B).setColor(r1B, g1B, b1B, a1B);
-                    consumer.addVertex(mat, originX + rad1A * cosA, originY + rad1A * sinA, z1A).setColor(r1A, g1A, b1A, a1A);
-                }
-            }
-        }
-    }
-
-    /**
-     * Renders a crisp, airy secondary reflected volumetric cone + broad Gaussian ribbon starting at the
-     * struck reflective surface (packed_ice, blue_ice, polished metals, smooth quartz, glazed terracotta)
-     * along the exact specular reflection vector {@code r = d - 2*(d·n)*n}.
-     */
-    private void renderReflectedBeam(PoseStack poseStack, VertexConsumer consumer,
-                                     FloodlightBlockEntity be, float intensity) {
-        Matrix4f mat = poseStack.last().pose();
-
-        float ox = be.reflOriginX;
-        float oy = be.reflOriginY;
-        float oz = be.reflOriginZ;
-        float dist = be.reflDistance;
-        if (dist <= 0.15f) {
-            return;
-        }
-
-        scratchReflDir.set(be.reflDirX, be.reflDirY, be.reflDirZ);
-        if (scratchReflDir.lengthSquared() < 1.0e-5f) {
-            return;
-        }
-        scratchReflDir.normalize();
-
-        if (Math.abs(scratchReflDir.y) < 0.92f) {
-            scratchReflRight.set(0.0f, 1.0f, 0.0f);
+        PoseStack.Pose pose = poseStack.last();
+        Matrix4f mat = pose.pose();
+        int cr, cg, cb, ca;
+        if (useCustomShader) {
+            float scale = a * (1.0f / 255.0f);
+            cr = Math.round(r * scale);
+            cg = Math.round(g * scale);
+            cb = Math.round(b * scale);
+            ca = 255;
         } else {
-            scratchReflRight.set(1.0f, 0.0f, 0.0f);
-        }
-        scratchReflRight.cross(scratchReflDir).normalize();
-        scratchReflUp.set(scratchReflDir).cross(scratchReflRight).normalize();
-
-        float dx = scratchReflDir.x, dy = scratchReflDir.y, dz = scratchReflDir.z;
-        float rx = scratchReflRight.x, ry = scratchReflRight.y, rz = scratchReflRight.z;
-        float ux = scratchReflUp.x, uy = scratchReflUp.y, uz = scratchReflUp.z;
-
-        // Exact block-space camera position via rigid ModelView transpose inverse (0 allocs)
-        float tx = mat.m30(), ty = mat.m31(), tz = mat.m32();
-        float camLocalX = -(mat.m00() * tx + mat.m01() * ty + mat.m02() * tz);
-        float camLocalY = -(mat.m10() * tx + mat.m11() * ty + mat.m12() * tz);
-        float camLocalZ = -(mat.m20() * tx + mat.m21() * ty + mat.m22() * tz);
-
-        float relCamX = camLocalX - ox;
-        float relCamY = camLocalY - oy;
-        float relCamZ = camLocalZ - oz;
-        float camAlong = relCamX * dx + relCamY * dy + relCamZ * dz;
-        float pxOff = relCamX - dx * camAlong;
-        float pyOff = relCamY - dy * camAlong;
-        float pzOff = relCamZ - dz * camAlong;
-        float perpDist = Mth.sqrt(pxOff * pxOff + pyOff * pyOff + pzOff * pzOff);
-
-        float proximityFade = 1.0f;
-        if (camAlong > -0.35f && camAlong < dist + 0.50f && perpDist < CAM_PROX_MAX_DIST) {
-            float u = Mth.clamp((perpDist - CAM_PROX_MIN_DIST) / (CAM_PROX_MAX_DIST - CAM_PROX_MIN_DIST), 0.0f, 1.0f);
-            proximityFade = u * u * (3.0f - 2.0f * u);
-        }
-        float effectiveIntensity = intensity * proximityFade;
-        if (effectiveIntensity <= 0.01f) {
-            return;
+            cr = r;
+            cg = g;
+            cb = b;
+            ca = a;
         }
 
-        // Reflected beam starts at the incident cone's natural footprint width on the mirror surface
-        float coneTan = FloodlightBlockEntity.CONE_DIVERGENCE_TAN;
-        float startRadius = Mth.clamp(
-                FloodlightBlockEntity.LENS_VISUAL_RADIUS + be.reflIncidentDistance * coneTan * 0.55f,
-                0.28f, 1.25f
-        );
-        final float invMaxReflRange = 1.0f / MAX_REFL_RANGE;
+        emitArcVertex(consumer, pose, mat, minX, minY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, minY, minZ, cr, cg, cb, ca, useCustomShader);
 
-        // 1. Precompute exact per-ring local view-angle Fresnel with 0.40 floor (0 allocs)
-        for (int ring = 0; ring <= REFL_RINGS; ring++) {
-            float dRing = (ring == REFL_RINGS) ? dist : Math.min(REFL_RING_DISTS[ring], dist);
-            float cx = ox + dx * dRing, cy = oy + dy * dRing, cz = oz + dz * dRing;
-            float rMid = (startRadius + dRing * coneTan * 0.85f) * 0.72f;
-            float[] row = scratchReflFresnel[ring];
-            for (int side = 0; side < REFL_SIDES; side++) {
-                float ca = REFL_COS[side], sa = REFL_SIN[side];
-                float lnx = rx * ca + ux * sa, lny = ry * ca + uy * sa, lnz = rz * ca + uz * sa;
-                float vx = camLocalX - (cx + rMid * lnx);
-                float vy = camLocalY - (cy + rMid * lny);
-                float vz = camLocalZ - (cz + rMid * lnz);
-                float vLen = Mth.sqrt(vx * vx + vy * vy + vz * vz);
-                float ndotv = vLen > 1.0e-4f
-                        ? Math.abs((lnx * vx + lny * vy + lnz * vz) / vLen)
-                        : 0.6f;
-                float clamped = Mth.clamp(ndotv, 0.0f, 1.0f);
-                row[side] = FRESNEL_FLOOR + FRESNEL_RANGE * (clamped * Mth.sqrt(clamped));
-            }
-        }
+        emitArcVertex(consumer, pose, mat, maxX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
 
-        // 2. Camera-aligned broad Gaussian ribbon along reflected vector r (clearly visible off packed_ice / blue_ice / metal)
-        float ribX, ribY, ribZ;
-        if (perpDist > 1.0e-4f) {
-            float invPerp = 1.0f / perpDist;
-            ribX = (dy * pzOff - dz * pyOff) * invPerp;
-            ribY = (dz * pxOff - dx * pzOff) * invPerp;
-            ribZ = (dx * pyOff - dy * pxOff) * invPerp;
-        } else {
-            ribX = rx; ribY = ry; ribZ = rz;
-        }
-        float ribbonMaxAlpha = REFL_RIBBON_ALPHA * effectiveIntensity;
-        float shoulderMaxAlpha = ribbonMaxAlpha * RIBBON_SHOULDER_GAIN;
+        emitArcVertex(consumer, pose, mat, maxX, minY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
 
-        for (int ring = 0; ring < REFL_RINGS; ring++) {
-            float d0 = Math.min(REFL_RING_DISTS[ring], dist);
-            float d1 = (ring == REFL_RINGS - 1) ? dist : Math.min(REFL_RING_DISTS[ring + 1], dist);
-            if (d1 <= d0 + 1.0e-4f) continue;
+        emitArcVertex(consumer, pose, mat, minX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, minY, minZ, cr, cg, cb, ca, useCustomShader);
 
-            float inv0 = calculateTailInv(Math.min(1.0f, d0 * invMaxReflRange));
-            float inv1 = calculateTailInv(Math.min(1.0f, d1 * invMaxReflRange));
-            int cA0 = calculateMistAlpha(d0, inv0, ribbonMaxAlpha);
-            int cA1 = calculateMistAlpha(d1, inv1, ribbonMaxAlpha);
-            int sA0 = calculateMistAlpha(d0, inv0, shoulderMaxAlpha);
-            int sA1 = calculateMistAlpha(d1, inv1, shoulderMaxAlpha);
-            if ((cA0 | cA1 | sA0 | sA1) == 0) continue;
+        emitArcVertex(consumer, pose, mat, minX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, maxY, minZ, cr, cg, cb, ca, useCustomShader);
 
-            int r0c = Math.round(MIST_R * inv0), g0c = Math.round(MIST_G * inv0), b0c = Math.round(MIST_B * inv0);
-            int r1c = Math.round(MIST_R * inv1), g1c = Math.round(MIST_G * inv1), b1c = Math.round(MIST_B * inv1);
-
-            float c0x = ox + dx * d0, c0y = oy + dy * d0, c0z = oz + dz * d0;
-            float c1x = ox + dx * d1, c1y = oy + dy * d1, c1z = oz + dz * d1;
-            float w0 = startRadius + d0 * coneTan * 0.85f;
-            float w1 = startRadius + d1 * coneTan * 0.85f;
-            float sw0 = w0 * RIBBON_SHOULDER_FRAC;
-            float sw1 = w1 * RIBBON_SHOULDER_FRAC;
-
-            consumer.addVertex(mat, c0x - ribX * w0,  c0y - ribY * w0,  c0z - ribZ * w0).setColor(0,   0,   0,   0);
-            consumer.addVertex(mat, c0x - ribX * sw0, c0y - ribY * sw0, c0z - ribZ * sw0).setColor(r0c, g0c, b0c, sA0);
-            consumer.addVertex(mat, c1x - ribX * sw1, c1y - ribY * sw1, c1z - ribZ * sw1).setColor(r1c, g1c, b1c, sA1);
-            consumer.addVertex(mat, c1x - ribX * w1,  c1y - ribY * w1,  c1z - ribZ * w1).setColor(0,   0,   0,   0);
-
-            consumer.addVertex(mat, c0x - ribX * sw0, c0y - ribY * sw0, c0z - ribZ * sw0).setColor(r0c, g0c, b0c, sA0);
-            consumer.addVertex(mat, c0x,              c0y,              c0z).setColor(r0c, g0c, b0c, cA0);
-            consumer.addVertex(mat, c1x,              c1y,              c1z).setColor(r1c, g1c, b1c, cA1);
-            consumer.addVertex(mat, c1x - ribX * sw1, c1y - ribY * sw1, c1z - ribZ * sw1).setColor(r1c, g1c, b1c, sA1);
-
-            consumer.addVertex(mat, c0x,              c0y,              c0z).setColor(r0c, g0c, b0c, cA0);
-            consumer.addVertex(mat, c0x + ribX * sw0, c0y + ribY * sw0, c0z + ribZ * sw0).setColor(r0c, g0c, b0c, sA0);
-            consumer.addVertex(mat, c1x + ribX * sw1, c1y + ribY * sw1, c1z + ribZ * sw1).setColor(r1c, g1c, b1c, sA1);
-            consumer.addVertex(mat, c1x,              c1y,              c1z).setColor(r1c, g1c, b1c, cA1);
-
-            consumer.addVertex(mat, c0x + ribX * sw0, c0y + ribY * sw0, c0z + ribZ * sw0).setColor(r0c, g0c, b0c, sA0);
-            consumer.addVertex(mat, c0x + ribX * w0,  c0y + ribY * w0,  c0z + ribZ * w0).setColor(0,   0,   0,   0);
-            consumer.addVertex(mat, c1x + ribX * w1,  c1y + ribY * w1,  c1z + ribZ * w1).setColor(0,   0,   0,   0);
-            consumer.addVertex(mat, c1x + ribX * sw1, c1y + ribY * sw1, c1z + ribZ * sw1).setColor(r1c, g1c, b1c, sA1);
-        }
-
-        // 3. Three concentric Gaussian reflected cone shells (8 slices, cubic zero-slope tail fade)
-        for (int shell = 0; shell < REFL_SHELLS; shell++) {
-            float shellRatio = REFL_SHELL_FACTORS[shell];
-            float shellMaxAlpha = REFL_BASE_ALPHAS[shell] * effectiveIntensity;
-            if (shellMaxAlpha < 0.35f) continue;
-
-            float r0 = startRadius * (0.72f + 0.28f * shellRatio);
-
-            for (int ring = 0; ring < REFL_RINGS; ring++) {
-                float d0 = Math.min(REFL_RING_DISTS[ring], dist);
-                float d1 = (ring == REFL_RINGS - 1) ? dist : Math.min(REFL_RING_DISTS[ring + 1], dist);
-                if (d1 <= d0 + 1.0e-4f) continue;
-
-                float inv0 = calculateTailInv(Math.min(1.0f, d0 * invMaxReflRange));
-                float inv1 = calculateTailInv(Math.min(1.0f, d1 * invMaxReflRange));
-                int r0c = Math.round(MIST_R * inv0), g0c = Math.round(MIST_G * inv0), b0c = Math.round(MIST_B * inv0);
-                int r1c = Math.round(MIST_R * inv1), g1c = Math.round(MIST_G * inv1), b1c = Math.round(MIST_B * inv1);
-
-                float c0x = ox + dx * d0, c0y = oy + dy * d0, c0z = oz + dz * d0;
-                float c1x = ox + dx * d1, c1y = oy + dy * d1, c1z = oz + dz * d1;
-
-                float rad0 = r0 + d0 * coneTan * 0.85f * shellRatio;
-                float rad1 = r0 + d1 * coneTan * 0.85f * shellRatio;
-                float[] fresnelRow0 = scratchReflFresnel[ring];
-                float[] fresnelRow1 = scratchReflFresnel[ring + 1];
-
-                for (int side = 0; side < REFL_SIDES; side++) {
-                    int nextSide = (side + 1) % REFL_SIDES;
-                    float cosA = REFL_COS[side], sinA = REFL_SIN[side];
-                    float cosB = REFL_COS[nextSide], sinB = REFL_SIN[nextSide];
-
-                    int a0A = calculateMistAlpha(d0, inv0, shellMaxAlpha * fresnelRow0[side]);
-                    int a1A = calculateMistAlpha(d1, inv1, shellMaxAlpha * fresnelRow1[side]);
-                    int a0B = calculateMistAlpha(d0, inv0, shellMaxAlpha * fresnelRow0[nextSide]);
-                    int a1B = calculateMistAlpha(d1, inv1, shellMaxAlpha * fresnelRow1[nextSide]);
-                    if ((a0A | a1A | a0B | a1B) == 0) continue;
-
-                    float ax = rx * cosA + ux * sinA, ay = ry * cosA + uy * sinA, az = rz * cosA + uz * sinA;
-                    float bx = rx * cosB + ux * sinB, by = ry * cosB + uy * sinB, bz = rz * cosB + uz * sinB;
-
-                    consumer.addVertex(mat, c0x + rad0 * ax, c0y + rad0 * ay, c0z + rad0 * az).setColor(r0c, g0c, b0c, a0A);
-                    consumer.addVertex(mat, c0x + rad0 * bx, c0y + rad0 * by, c0z + rad0 * bz).setColor(r0c, g0c, b0c, a0B);
-                    consumer.addVertex(mat, c1x + rad1 * bx, c1y + rad1 * by, c1z + rad1 * bz).setColor(r1c, g1c, b1c, a1B);
-                    consumer.addVertex(mat, c1x + rad1 * ax, c1y + rad1 * ay, c1z + rad1 * az).setColor(r1c, g1c, b1c, a1A);
-                }
-            }
-        }
+        emitArcVertex(consumer, pose, mat, minX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, minX, minY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, minY, minZ, cr, cg, cb, ca, useCustomShader);
+        emitArcVertex(consumer, pose, mat, maxX, minY, maxZ, cr, cg, cb, ca, useCustomShader);
     }
 
-    /**
-     * Normalized inverse distance reaching exact {@code 0.0f} by {@link #TAIL_ZERO_FRAC} (0.96)
-     * so RGB ({@code inv}) * Alpha ({@code inv^2}) produces an exact {@code (1 - u)^3} zero-slope cubic ease-out.
-     */
-    private static float calculateTailInv(float globalT) {
-        if (globalT >= TAIL_ZERO_FRAC) {
-            return 0.0f;
-        }
-        return 1.0f - Mth.clamp(globalT / TAIL_ZERO_FRAC, 0.0f, 1.0f);
-    }
-
-    /**
-     * Computes delicate mist alpha combining crisp 0.08-block near-lens smoothstep emergence
-     * and {@code inv^2} falloff (paired with RGB scaled by {@code inv} for exact additive {@code inv^3}).
-     */
-    private static int calculateMistAlpha(float localDist, float tailInv, float maxAlpha) {
-        if (tailInv <= 0.001f || maxAlpha <= 0.1f) {
-            return 0;
-        }
-        float nearFade;
-        if (localDist < NEAR_FADE_BLOCKS) {
-            float u = Mth.clamp(localDist / NEAR_FADE_BLOCKS, 0.0f, 1.0f);
-            nearFade = u * u * (3.0f - 2.0f * u);
+    private static void emitArcVertex(VertexConsumer consumer, PoseStack.Pose pose, Matrix4f mat,
+                                      float x, float y, float z,
+                                      int r, int g, int b, int a, boolean useCustomShader) {
+        if (useCustomShader) {
+            consumer.addVertex(mat, x, y, z).setColor(r, g, b, a);
         } else {
-            nearFade = 1.0f;
+            consumer.addVertex(mat, x, y, z)
+                    .setColor(r, g, b, a)
+                    .setUv(ARC_FALLBACK_UV, ARC_FALLBACK_UV)
+                    .setOverlay(OverlayTexture.NO_OVERLAY)
+                    .setLight(LightTexture.FULL_BRIGHT)
+                    .setNormal(pose, 0.0f, 1.0f, 0.0f);
         }
-        float farFadeSq = tailInv * tailInv;
-        return Mth.clamp(Math.round(maxAlpha * nearFade * farFadeSq), 0, 255);
     }
 
     @Override
@@ -716,30 +830,5 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     @Override
     public AABB getRenderBoundingBox(FloodlightBlockEntity be) {
         return be.getRenderBoundingBox();
-    }
-
-    private static final class BeamRenderTypes extends RenderType {
-        private BeamRenderTypes(String name, VertexFormat format, VertexFormat.Mode mode, int bufferSize,
-                                boolean affectsCrumbling, boolean sortOnUpload, Runnable setup, Runnable clear) {
-            super(name, format, mode, bufferSize, affectsCrumbling, sortOnUpload, setup, clear);
-        }
-
-        private static RenderType createVolumetricBeam() {
-            return RenderType.create(
-                    "trd_floodlight_beam",
-                    DefaultVertexFormat.POSITION_COLOR,
-                    VertexFormat.Mode.QUADS,
-                    1536,
-                    false,
-                    false, // Unsorted: additive shells are order-independent -> zero CPU translucent sort overhead
-                    CompositeState.builder()
-                            .setShaderState(RENDERTYPE_LIGHTNING_SHADER)
-                            .setTransparencyState(LIGHTNING_TRANSPARENCY) // GL_SRC_ALPHA, GL_ONE
-                            .setWriteMaskState(COLOR_WRITE)               // NO_DEPTH_WRITE (color=true, depth=false)
-                            .setCullState(NO_CULL)
-                            .setDepthTestState(LEQUAL_DEPTH_TEST)
-                            .createCompositeState(false)
-            );
-        }
     }
 }
