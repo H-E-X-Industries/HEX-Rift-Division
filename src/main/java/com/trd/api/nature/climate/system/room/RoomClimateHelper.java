@@ -85,7 +85,15 @@ public final class RoomClimateHelper {
         } else {
             def = HeatSourceRegistry.resolveState(state);
             if (def == null) {
+                // Сброс разгона выключенного прибора (потухшая ванильная печь).
+                HeatSourceDef inactive = HeatSourceRegistry.defForBlock(state.getBlock());
+                if (inactive != null && inactive.dynamicConductivity()) {
+                    ActiveWorkingTracker.reset(level, pos);
+                }
                 return null;
+            }
+            if (def.dynamicConductivity()) {
+                ramp = ActiveWorkingTracker.ramp(level, pos, true, def);
             }
             // Пассивный источник: живой запас из хранилища состояний. Даже вынесенный
             // из комнаты блок сохраняет свою эффективность (см. спецификацию v2).
@@ -96,6 +104,11 @@ public final class RoomClimateHelper {
                 // состоянием блока, а живая температура влияет только на выход.
                 // Подставлять её в powerAt() нельзя — у льда surfaceTemp = 0.
             }
+        }
+
+        // Фоновые источники (текучая лава) не влияют на температуру комнаты.
+        if (def.background()) {
+            return null;
         }
 
         if (isLargeRoom && def.negligibleInLargeRooms()) {

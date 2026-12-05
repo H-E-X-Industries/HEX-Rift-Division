@@ -117,6 +117,16 @@ public record HeatSourceDef(
          */
         boolean depletesToUnlit,
         /**
+         * Фоновый источник (текучая лава): излучает напрямую, но не замеряется
+         * термометром и не влияет на температуру герметичных комнат.
+         */
+        boolean background,
+        /**
+         * Множитель прямого излучения (игрок рядом с блоком). На температуру
+         * герметичных комнат не влияет — там работает только {@code outputHeat}.
+         */
+        float directHeatBoost,
+        /**
          * Динамическая теплопроводность (только ACTIVE): {@code k_eff = k × ramp(время работы)}.
          * Прибор выходит на полную отдачу постепенно, за {@code warmupTicks} тиков.
          */
@@ -175,6 +185,7 @@ public record HeatSourceDef(
         restoreRate = Math.max(0.0f, restoreRate);
         restoreFactor = Math.max(1.0f, restoreFactor);
         restoreBelow = Math.abs(restoreBelow);
+        directHeatBoost = Math.max(0.0f, directHeatBoost);
         warmupTicks = Math.max(1, warmupTicks);
     }
 
@@ -333,6 +344,8 @@ public record HeatSourceDef(
         private float restoreBelow = 10.0f;
         private ResourceLocation depletedBlock;
         private boolean depletesToUnlit;
+        private boolean background;
+        private float directHeatBoost = 1.0f;
         private boolean dynamicConductivity;
         private int warmupTicks = WARMUP_TICKS;
 
@@ -368,6 +381,10 @@ public record HeatSourceDef(
         }
         /** При истощении гаснуть ({@code LIT=false}), а не заменяться другим блоком. */
         public Builder depletesToUnlit() { this.depletesToUnlit = true; return this; }
+        /** Фоновый источник: греет только напрямую, без замеров и влияния на комнаты. */
+        public Builder background() { this.background = true; return this; }
+        /** Множитель прямого излучения (на комнаты не влияет). */
+        public Builder directHeatBoost(float value) { this.directHeatBoost = value; return this; }
         /** Разгон проводимости по времени работы (ACTIVE). */
         public Builder dynamicConductivity() { this.dynamicConductivity = true; return this; }
         public Builder warmup(int ticks) { this.warmupTicks = ticks; return this; }
@@ -396,7 +413,8 @@ public record HeatSourceDef(
             return new HeatSourceDef(id, role, kind, surfaceTemp, outHeat, coolPow,
                     rad, k, spread, negligibleInLargeRooms, deviceScaleMin, deviceScaleMax,
                     phaseTemp, drainRate, restoreRate, restoreFactor, restoreBelow,
-                    depletedBlock, depletesToUnlit, dynamicConductivity, warmupTicks);
+                    depletedBlock, depletesToUnlit, background, directHeatBoost,
+                    dynamicConductivity, warmupTicks);
         }
     }
 }

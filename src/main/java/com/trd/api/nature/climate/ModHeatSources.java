@@ -12,17 +12,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.util.function.Predicate;
 
 /**
- * <b>Стержень тепловой системы.</b> Все числа источников живут только здесь.
+ * <b>Стержень тепловой системы.
  *
- * <p>Главная характеристика источника — {@code conductivity} (доля температуры,
+ * <p>Главная характеристика источника - {@code conductivity} (доля температуры,
  * доходящая до воздуха). Отдача тепла ({@code outputHeat}/{@code coolingPower})
  * и радиус вычисляются из неё в {@link HeatSourceDef.Builder#build()}:
  * {@code output = surfaceTemp × min(k, 0.9)}, {@code radius = clamp(20k, 1, 20)}
  * для природных блоков; активные приборы получают радиус от мощности.
- *
- * <p>Цепочки истощения пассивных источников: лава → магма → базальт;
- * синий лёд → плотный лёд → лёд → вода; костёр гаснет ({@code LIT=false}).
- * Текучая лава запаса не имеет и отступает сама после застывания источника.
  */
 public final class ModHeatSources {
 
@@ -41,7 +37,7 @@ public final class ModHeatSources {
 
     private static void registerVanilla() {
 
-        // костры: тратят запас в герметичных комнатах и гаснут (LIT=false)
+
         register(Blocks.CAMPFIRE, HeatSourceDef.builder("minecraft:campfire")
                 .heater().passive().surfaceTemp(100.0f).conductivity(0.07f)
                 .spread(0.45f).phaseTemp(50.0f).drainRate(0.0015f)
@@ -54,40 +50,45 @@ public final class ModHeatSources {
                 .negligibleInLargeRooms(true).depletesToUnlit().build(),
                 state -> state.getValue(CampfireBlock.LIT));
 
-        // печи
-        furnace(Blocks.FURNACE, "minecraft:furnace", 24.0f, 300.0f, 0.50f);
-        furnace(Blocks.SMOKER, "minecraft:smoker", 28.0f, 450.0f, 0.55f);
-        furnace(Blocks.BLAST_FURNACE, "minecraft:blast_furnace", 35.0f, 600.0f, 0.6f);
 
-        // лава: источник остывает в блок магмы, магма — в базальт.
-        // Текучая лава запас не тратит и из системы истощения исключена:
-        // её блоки отступают сами по ванильной механике после застывания родителя.
+        furnace(Blocks.FURNACE, "minecraft:furnace", 0.08f, 300.0f, 0.50f);
+
+        furnace(Blocks.SMOKER, "minecraft:smoker", 0.06f, 450.0f, 0.55f);
+
+        furnace(Blocks.BLAST_FURNACE, "minecraft:blast_furnace", 0.06f, 600.0f, 0.6f);
+
+
         register(Blocks.LAVA, HeatSourceDef.builder("minecraft:lava")
                 .heater().passive().surfaceTemp(700.0f).conductivity(0.07f)
                 .spread(0.90f).phaseTemp(300.0f).drainRate(0.0015f).restoreRate(0.0015f)
-                .depletedBlock("minecraft:magma_block").build(),
+                .depletedBlock("minecraft:magma_block").directHeatBoost(3.0f).build(),
                 state -> state.getValue(LiquidBlock.LEVEL) == 0);
 
         register(Blocks.LAVA, HeatSourceDef.builder("minecraft:flowing_lava")
-                .heater().passive().surfaceTemp(550.0f).conductivity(0.055f)
-                .spread(0.85f).phaseTemp(300.0f).build(),
+                .heater().passive().surfaceTemp(550.0f).conductivity(0.06f)
+                .spread(0.85f).phaseTemp(300.0f)
+                .background().directHeatBoost(3.0f).build(),
                 state -> state.getValue(LiquidBlock.LEVEL) > 0);
 
+
         register(Blocks.FIRE, HeatSourceDef.builder("minecraft:fire")
-                .heater().passive().surfaceTemp(300.0f).conductivity(0.053f)
+                .heater().passive().surfaceTemp(300.0f).conductivity(0.05f)
                 .spread(0.60f).phaseTemp(0.0f).build(), state -> true);
 
+
         register(Blocks.MAGMA_BLOCK, HeatSourceDef.builder("minecraft:magma_block")
-                .heater().passive().surfaceTemp(450.0f).conductivity(0.027f)
+                .heater().passive().surfaceTemp(450.0f).conductivity(0.03f)
                 .spread(0.65f).phaseTemp(150.0f).drainRate(0.0015f).restoreRate(0.0010f)
                 .depletedBlock("minecraft:basalt").build(),
                 state -> true);
 
-        // охладители: цепочка таяния синий лёд → плотный лёд → лёд → вода.
-        // Расход запаса зависит от температуры среды (см. HeatSourceDef#meltDrainAt).
+
         cooler(Blocks.ICE, "minecraft:ice", 0.0f, 0.30f, 0.50f, 0.005f, "minecraft:water");
-        cooler(Blocks.PACKED_ICE, "minecraft:packed_ice", -18.0f, 0.30f, 0.45f, 0.005f, "minecraft:ice");
-        cooler(Blocks.BLUE_ICE, "minecraft:blue_ice", -50.0f, 0.35f, 0.40f, 0.004f, "minecraft:packed_ice");
+
+        cooler(Blocks.PACKED_ICE, "minecraft:packed_ice", -20.0f, 0.30f, 0.45f, 0.005f, "minecraft:ice");
+
+        cooler(Blocks.BLUE_ICE, "minecraft:blue_ice", -35.0f, 0.40f, 0.40f, 0.004f, "minecraft:packed_ice");
+
 
         register(Blocks.WATER, HeatSourceDef.builder("minecraft:water")
                 .heater().passive().surfaceTemp(20.0f).conductivity(0.01f)
@@ -96,28 +97,37 @@ public final class ModHeatSources {
     }
 
     private static void registerModMachines() {
-        // machine() — отдача и радиус вычисляются кодом из проводимости (heat / temp).
+
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.HEATER.get(),
-                machine("trd:heater", 20.0f, 1600.0f, 0.40f, 200.0f, 1600.0f));
+                machine("trd:heater", 0.05f, 1600.0f, 0.40f, 200.0f, 1600.0f));
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.BOILER.get(),
-                machine("trd:boiler", 14.0f, 600.0f, 0.70f, 100.0f, 600.0f));
+                machine("trd:boiler", 0.25f, 600.0f, 0.70f, 80.0f, 600.0f));
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.SMELTER.get(),
-                machine("trd:smelter", 22.0f, 1600.0f, 0.45f, 300.0f, 1600.0f));
+                machine("trd:smelter", 0.05f, 1600.0f, 0.45f, 300.0f, 1600.0f));
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.COCCER_OVEN.get(),
-                machine("trd:coking_oven", 25.0f, 2700.0f, 0.50f, 300.0f, 2700.0f));
+                machine("trd:coking_oven", 0.03f, 2700.0f, 0.50f, 300.0f, 2700.0f));
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.SMALL_SMELTER.get(),
-                machine("trd:small_smelter", 16.0f, 1100.0f, 0.50f, 200.0f, 1100.0f));
+                machine("trd:small_smelter", 0.015f, 1100.0f, 0.50f, 200.0f, 1100.0f));
+
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.CHEMICAL_PLANT_HEATER.get(),
-                machine("trd:chemical_plant_heater", 8.0f, 100.0f, 0.65f, 50.0f, 100.0f));
+                HeatSourceDef.builder("trd:chemical_plant_heater")
+                        .heater().active().surfaceTemp(100.0f).conductivity(0.08f)
+                        .spread(0.65f).deviceScale(50.0f, 100.0f)
+                        .dynamicConductivity().warmup(200)
+                        .build());
 
         HeatSourceRegistry.registerIdOnly(com.trd.block.basic.ModBlocks.ELECTRO_FURNACE.get(),
-                machine("trd:electro_furnace", 14.0f, 1200.0f, 0.55f, 1.0f, 1.0f));
+                HeatSourceDef.builder("trd:electro_furnace")
+                        .heater().active().surfaceTemp(1200.0f).conductivity(0.015f)
+                        .spread(0.55f).deviceScale(1.0f, 1.0f)
+                        .dynamicConductivity().warmup(100)
+                        .build());
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -136,15 +146,14 @@ public final class ModHeatSources {
     }
 
     /**
-     * Ванильная печь: {@code output} — желаемый потолок жара (°C), {@code temp} —
-     * паспортная температура. Проводимость выводится как {@code output / temp},
-     * поэтому отдача честно равна {@code surfaceTemp × k}. Проводимость динамическая:
-     * печь выходит на полную отдачу постепенно, а не за секунду после включения.
+     * Ванильная печь: проводимость {@code k} задаёт отдачу ({@code temp × k})
+     * и радиус. Печи — приборы вкл/выкл без собственного прогрева, поэтому
+     * проводимость динамическая: полная отдача за 200 тиков (10 секунд).
      */
-    private static void furnace(Block block, String id, float output, float temp, float spread) {
+    private static void furnace(Block block, String id, float conductivity, float temp, float spread) {
         register(block, HeatSourceDef.builder(id)
-                .heater().active().surfaceTemp(temp).conductivity(output / temp)
-                .spread(spread).dynamicConductivity().build(),
+                .heater().active().surfaceTemp(temp).conductivity(conductivity)
+                .spread(spread).dynamicConductivity().warmup(200).build(),
                 state -> state.getValue(AbstractFurnaceBlock.LIT));
     }
 
@@ -161,16 +170,17 @@ public final class ModHeatSources {
     }
 
     /**
-     * Регистрация прибора мода: {@code id}, {@code heat} (потолок жара, °C),
-     * паспортная {@code temp}, {@code spread} и диапазон шкалы {@code scaleMin..scaleMax}.
-     * Проводимость ({@code heat / temp}), отдача и радиус — честно вычислены кодом;
-     * проводимость динамическая (разгон по времени работы).
+     * Прибор мода с собственным постепенным прогревом: {@code k} — проводимость
+     * (отдача = {@code temp × k}), {@code temp} — паспортная температура,
+     * {@code spread} — форма спада, {@code scaleMin..scaleMax} — диапазон шкалы.
+     * Проводимость фиксированная: разгон такой машины делает её собственная
+     * температура (через {@code powerAt}).
      */
-    private static HeatSourceDef machine(String id, float heat, float temp, float spread,
+    private static HeatSourceDef machine(String id, float conductivity, float temp, float spread,
                                          float scaleMin, float scaleMax) {
         return HeatSourceDef.builder(id)
-                .heater().active().surfaceTemp(temp).conductivity(heat / temp)
-                .spread(spread).dynamicConductivity()
+                .heater().active().surfaceTemp(temp).conductivity(conductivity)
+                .spread(spread)
                 .deviceScale(scaleMin, scaleMax)
                 .build();
     }

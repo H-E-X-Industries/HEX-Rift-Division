@@ -138,7 +138,7 @@ public final class HeatSourceHelper {
          * отражает мощность (холодный нагреватель и так отдаёт мало тепла).
          */
         public float effectiveHeat() {
-            return def.radiantOutput(sourceTemp, efficiency * conductivityRamp);
+            return def.radiantOutput(sourceTemp, efficiency * conductivityRamp) * def.directHeatBoost();
         }
 
         /**
@@ -428,7 +428,20 @@ public final class HeatSourceHelper {
 
         // 3) Ванильные источники: активность задана состоянием блока
         HeatSourceDef def = HeatSourceRegistry.resolveState(state);
+        if (def == null) {
+            // Сброс разгона выключенного прибора (потухшая ванильная печь): иначе
+            // повторное включение продолжило бы разгон со старого счётчика.
+            HeatSourceDef inactive = HeatSourceRegistry.defForBlock(state.getBlock());
+            if (inactive != null && inactive.dynamicConductivity()) {
+                ActiveWorkingTracker.reset(level, pos);
+            }
+        }
         if (def != null) {
+            // Динамическая проводимость: безстатусные приборы вкл/выкл (ванильные
+            // печи) разгоняют отдачу по времени непрерывной работы.
+            float ramp = def.dynamicConductivity()
+                    ? ActiveWorkingTracker.ramp(level, pos, true, def)
+                    : 1.0f;
             float power = def.powerAt(1.0f);
             float temperature = def.surfaceTemp();
             float efficiency = 1.0f;
@@ -444,7 +457,7 @@ public final class HeatSourceHelper {
             }
 
             if (power > 0.0f) {
-                return new HeatSource(pos.immutable(), def, power, temperature, efficiency);
+                return new HeatSource(pos.immutable(), def, power, temperature, List.of(pos), efficiency, ramp);
             }
         }
         return null;

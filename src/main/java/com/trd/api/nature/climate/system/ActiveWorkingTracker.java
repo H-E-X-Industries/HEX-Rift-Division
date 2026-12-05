@@ -65,4 +65,17 @@ public final class ActiveWorkingTracker {
         }
         return Mth.clamp((float) ticks / (float) def.warmupTicks(), 0.0f, 1.0f);
     }
+
+    /**
+     * Сбросить разгон прибора (потух, сломан, выключен). Вызывается при встрече
+     * выключенного динамического источника — иначе повторное включение продолжило
+     * бы разгон со старого счётчика.
+     */
+    public static void reset(Level level, BlockPos pos) {
+        if (!level.isClientSide()) {
+            long key = pos.asLong();
+            TICKS.remove(key);
+            LAST_TICK.remove(key);
+        }
+    }
 }

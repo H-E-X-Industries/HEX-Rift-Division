@@ -94,6 +94,12 @@ public class ElectricThermometerItem extends ModBatteryItem {
 
             var source = com.trd.api.nature.climate.system.calculation.HeatSourceHelper.resolveAt(level, pos);
 
+            // Фоновые источники (текучая лава) не поддаются замеру: это не самостоятельный
+            // источник, а продолжение блока-источника — замерять нужно именно его.
+            if (source != null && source.def().background()) {
+                source = null;
+            }
+
             if (source == null) {
                 // Обычный блок: температура САМОГО блока, а не воздуха над ним.
                 float blockTemp = com.trd.api.nature.climate.system.calculation.TemperatureCalculator.calculatePointTemp(level, pos);
