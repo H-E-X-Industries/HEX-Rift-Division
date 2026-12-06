@@ -71,9 +71,17 @@ public final class ModHeatSources {
                 state -> state.getValue(LiquidBlock.LEVEL) > 0);
 
 
+        // Огонь: в герметичной комнате тратит запас и прогорает (иначе горящий
+        // незерк/песок душ грел бы комнату бесконечно). На улице живёт по ванили.
         register(Blocks.FIRE, HeatSourceDef.builder("minecraft:fire")
                 .heater().passive().surfaceTemp(300.0f).conductivity(0.05f)
-                .spread(0.60f).phaseTemp(0.0f).build(), state -> true);
+                .spread(0.60f).phaseTemp(0.0f).drainRate(0.0020f)
+                .depletedBlock("minecraft:air").build(), state -> true);
+
+        register(Blocks.SOUL_FIRE, HeatSourceDef.builder("minecraft:soul_fire")
+                .heater().passive().surfaceTemp(400.0f).conductivity(0.05f)
+                .spread(0.55f).phaseTemp(0.0f).drainRate(0.0020f)
+                .depletedBlock("minecraft:air").build(), state -> true);
 
 
         register(Blocks.MAGMA_BLOCK, HeatSourceDef.builder("minecraft:magma_block")

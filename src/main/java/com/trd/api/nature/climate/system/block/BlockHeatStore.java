@@ -1,0 +1,221 @@
+package com.trd.api.nature.climate.system.block;
+
+import com.trd.api.nature.climate.system.calculation.HeatSourceHelper;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
+
+/**
+ * Накопительный прогрев блоков рядом с источниками тепла.
+ * <p>
+ * Блок рядом с горячим источником набирает «прогрев» (0..1) пропорционально
+ * температуре воздуха в своей точке. На середине прогрева он загорается,
+ * на полном — превращается в выжженную версию ({@link BlockHeatRules}).
+ * Без нагрева прогресс медленно остывает, поэтому кратковременный жар не
+ * уничтожает постройку, а долгий — да.
+ * <p>
+ * Работает вокруг игроков и ограничена по числу проверяемых блоков за тик,
+ * чтобы не нагружать сервер: источники ищутся один раз на игрока, а позиции
+ * для проверки берутся только на границе источников.
+ */
+public final class BlockHeatStore extends SavedData {
+
+    public static final String NAME = "trd_block_heat";
+    /** Предел записей, чтобы база не разрослась. */
+    private static final int MAX_ENTRIES = 20_000;
+    /** Сколько блоков максимум проверяется на игрока за секунду. */
+    private static final int MAX_SAMPLES_PER_PLAYER = 256;
+    /** Температура, при которой прогрев набирается со скоростью 1/сек. */
+    private static final float FULL_TEMP = 320.0f;
+    /** Остывание прогрева в секунду без нагрева. */
+    private static final float DECAY_PER_SECOND = 0.04f;
+    /** Прогрев, после которого блок поджигается. */
+    private static final float IGNITE_PROGRESS = 0.5f;
+
+    private final Long2FloatOpenHashMap progress = new Long2FloatOpenHashMap();
+
+    public static final SavedData.Factory<BlockHeatStore> FACTORY =
+            new SavedData.Factory<>(BlockHeatStore::new, BlockHeatStore::load);
+
+    public static BlockHeatStore get(ServerLevel level) {
+        try {
+            return level.getDataStorage().computeIfAbsent(FACTORY, NAME);
+        } catch (Exception ignored) {
+            return new BlockHeatStore();
+        }
+    }
+
+    private static BlockHeatStore load(CompoundTag tag, HolderLookup.Provider registries) {
+        BlockHeatStore store = new BlockHeatStore();
+        ListTag list = tag.getList("blocks", Tag.TAG_COMPOUND);
+        for (Tag element : list) {
+            if (!(element instanceof CompoundTag entry)) continue;
+            long pos = entry.getLong("p");
+            float heat = entry.getFloat("h");
+            if (store.progress.size() < MAX_ENTRIES && heat > 0.0f) {
+                store.progress.put(pos, heat);
+            }
+        }
+        return store;
+    }
+
+    @Override
+    public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        ListTag list = new ListTag();
+        for (var entry : progress.long2FloatEntrySet()) {
+            CompoundTag record = new CompoundTag();
+            record.putLong("p", entry.getLongKey());
+            record.putFloat("h", entry.getFloatValue());
+            list.add(record);
+        }
+        tag.put("blocks", list);
+        return tag;
+    }
+
+    /** Секундный шаг: остывание старых записей и нагрев вокруг игроков. */
+    public void tick(ServerLevel level) {
+        boolean dirty = false;
+
+        // 1. Остывание: без нагрева прогрев падает, полностью остывшие забываются.
+        long[] keys = progress.keySet().toLongArray();
+        for (long key : keys) {
+            float next = progress.get(key) - DECAY_PER_SECOND;
+            if (next <= 0.0f) {
+                progress.remove(key);
+            } else {
+                progress.put(key, next);
+            }
+            dirty = true;
+        }
+
+        // 2. Нагрев вокруг игроков.
+        for (ServerPlayer player : level.players()) {
+            List<HeatSourceHelper.HeatSource> sources =
+                    HeatSourceHelper.findNearbyHeatSources(level, player.blockPosition());
+            if (sources.isEmpty()) {
+                continue;
+            }
+            LongOpenHashSet candidates = collectBoundaryCells(sources);
+            LongIterator it = candidates.iterator();
+            while (it.hasNext()) {
+                long key = it.nextLong();
+                BlockPos pos = BlockPos.of(key);
+                BlockState state = level.getBlockState(pos);
+                float threshold = BlockHeatRules.igniteTemp(state);
+                if (threshold >= Float.MAX_VALUE) {
+                    continue;
+                }
+                float temp = sampleTemp(pos, sources);
+                if (temp <= threshold) {
+                    continue;
+                }
+                if (progress.size() >= MAX_ENTRIES && !progress.containsKey(key)) {
+                    continue;
+                }
+                float gain = Math.min(0.5f, (temp - threshold) / (FULL_TEMP - threshold));
+                float next = progress.get(key) + gain;
+                progress.put(key, next);
+                dirty = true;
+
+                if (next >= IGNITE_PROGRESS) {
+                    tryIgnite(level, pos);
+                }
+                if (next >= 1.0f) {
+                    burnOut(level, pos, state);
+                    progress.remove(key);
+                }
+            }
+        }
+
+        if (dirty) {
+            setDirty();
+        }
+    }
+
+    /** Позиции на границе источников: соседи каждой клетки источника, без повторов. */
+    private static LongOpenHashSet collectBoundaryCells(List<HeatSourceHelper.HeatSource> sources) {
+        LongOpenHashSet candidates = new LongOpenHashSet();
+        for (HeatSourceHelper.HeatSource source : sources) {
+            for (BlockPos cell : source.cells()) {
+                for (Direction dir : Direction.values()) {
+                    candidates.add(cell.relative(dir).asLong());
+                    if (candidates.size() >= MAX_SAMPLES_PER_PLAYER) {
+                        return candidates;
+                    }
+                }
+            }
+        }
+        return candidates;
+    }
+
+    /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
+    private static final float CONTACT_FRACTION = 0.25f;
+
+    /** Температура воздуха в центре блока без расчёта перекрытий (быстро и достаточно). */
+    private static float sampleTemp(BlockPos pos, List<HeatSourceHelper.HeatSource> sources) {
+        Vec3 point = new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        float best = 0.0f;
+        for (HeatSourceHelper.HeatSource source : sources) {
+            double radius = source.radius();
+            if (radius <= 0.0) {
+                continue;
+            }
+            BlockPos cell = source.nearestCell(point);
+            double dx = cell.getX() + 0.5 - point.x;
+            double dy = cell.getY() + 0.5 - point.y;
+            double dz = cell.getZ() + 0.5 - point.z;
+            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+            float temp = 0.0f;
+            if (distance <= radius) {
+                float factor = (float) (distance / radius);
+                float p = source.def().falloffExponent();
+                float falloff = (float) (Math.pow(1.0 - factor, p) * (1.0 + p * factor));
+                temp = source.effectiveHeat() * falloff;
+            }
+            // Вплотную к источнику воздушный зазор тонкий: блок получает долю
+            // температуры самого источника, а не ослабленное излучение.
+            if (distance <= 1.5 && source.effectiveHeat() > 0.0f) {
+                temp = Math.max(temp, source.sourceTemp() * CONTACT_FRACTION);
+            }
+            best = Math.max(best, temp);
+        }
+        return best;
+    }
+
+    /** Поджигает блок сверху, если там есть место. */
+    private static void tryIgnite(ServerLevel level, BlockPos pos) {
+        BlockPos above = pos.above();
+        if (level.getBlockState(above).isAir()) {
+            level.setBlock(above, Blocks.FIRE.defaultBlockState(), 3);
+        }
+    }
+
+    /** Полное выгорание: выжженная форма, либо просто исчезновение с огнём. */
+    private static void burnOut(ServerLevel level, BlockPos pos, BlockState state) {
+        BlockState waste = BlockHeatRules.wasteVariant(state);
+        if (waste != null) {
+            level.setBlock(pos, waste, 3);
+            return;
+        }
+        level.removeBlock(pos, false);
+        BlockPos above = pos.above();
+        if (level.getBlockState(above).isAir()) {
+            level.setBlock(above, Blocks.FIRE.defaultBlockState(), 3);
+        }
+    }
+}

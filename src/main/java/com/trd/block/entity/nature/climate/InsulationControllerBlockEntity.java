@@ -56,6 +56,7 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
     private final Set<BlockPos> cachedThermalSources = new HashSet<>();
     private int scanCooldown = 0;
     private boolean lastLeakIsDoor = false;
+    private int lastBreachArea = 0;
 
     public InsulationControllerBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.INSULATION_CONTROLLER_BE.get(), pos, state);
@@ -189,15 +190,43 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
 
     public record LeakInfo(BlockPos pos, boolean isDoor, String blockName) {}
 
+    /** Максимум пробоин, которые считаются поштучно; дальше комната считается открытой. */
+    private static final int MAX_BREACHES = 64;
+
+    /** Итог одного прохода по оболочке: суммарная площадь пробоин и первая из них. */
+    public record BreachInfo(int area, @Nullable BlockPos firstPos, boolean firstIsDoor, boolean hasDoor) {}
+
+    /** Счётчик пробоин: площадь считается вместе, без отдельной обработки каждого блока. */
+    private static final class BreachCounter {
+        int area = 0;
+        BlockPos firstPos;
+        boolean firstDoor;
+        boolean hasDoor;
+
+        void add(BlockPos pos, boolean door) {
+            if (area == 0) {
+                firstPos = pos.immutable();
+                firstDoor = door;
+            }
+            area++;
+            hasDoor |= door;
+        }
+
+        boolean full() {
+            return area >= MAX_BREACHES;
+        }
+    }
+
     /**
-     * Поиск первой обнаруженной утечки во внешней оболочке комнаты (пол, потолок, стены).
-     * Проверяет грани в строго фиксированном порядке: Пол -> Потолок -> Стены X -> Стены Z.
-     * Возвращает информацию о первой утечке (открытая дверь или разрушенный блок).
+     * Один проход по всей оболочке комнаты: считает все пробоины вместе.
+     * <p>
+     * Работа ограничена {@link #MAX_BREACHES}: если стены снесли целиком,
+     * проход остановится на пределе и не будет считать каждый блок отдельно.
+     * Именно поэтому обрушенное здание не съедает TPS.
      */
-    @Nullable
-    public LeakInfo findFirstLeak(Level level) {
+    public BreachInfo scanBreaches(Level level) {
         if (cornerA == null || cornerB == null) {
-            return null;
+            return new BreachInfo(0, null, false, false);
         }
 
         int minX = Math.min(cornerA.getX(), cornerB.getX());
@@ -208,77 +237,55 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
         int maxZ = Math.max(cornerA.getZ(), cornerB.getZ());
 
         BlockPos.MutableBlockPos checkPos = new BlockPos.MutableBlockPos();
+        BreachCounter counter = new BreachCounter();
 
-        // 1. Пол под помещением (Y = minY - 1)
-        for (int x = minX - 1; x <= maxX + 1; x++) {
-            for (int z = minZ - 1; z <= maxZ + 1; z++) {
-                checkPos.set(x, minY - 1, z);
-                BlockState state = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(state, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(state);
-                    return new LeakInfo(checkPos.immutable(), isDoor, state.isAir() ? "Air" : state.getBlock().getName().getString());
-                }
+        // пол и потолок
+        for (int x = minX - 1; x <= maxX + 1 && !counter.full(); x++) {
+            for (int z = minZ - 1; z <= maxZ + 1 && !counter.full(); z++) {
+                checkBreach(level, checkPos.set(x, minY - 1, z), counter);
+                checkBreach(level, checkPos.set(x, maxY + 1, z), counter);
+            }
+        }
+        // стены по X
+        for (int y = minY; y <= maxY && !counter.full(); y++) {
+            for (int z = minZ - 1; z <= maxZ + 1 && !counter.full(); z++) {
+                checkBreach(level, checkPos.set(minX - 1, y, z), counter);
+                checkBreach(level, checkPos.set(maxX + 1, y, z), counter);
+            }
+        }
+        // стены по Z
+        for (int y = minY; y <= maxY && !counter.full(); y++) {
+            for (int x = minX; x <= maxX && !counter.full(); x++) {
+                checkBreach(level, checkPos.set(x, y, minZ - 1), counter);
+                checkBreach(level, checkPos.set(x, y, maxZ + 1), counter);
             }
         }
 
-        // 2. Потолок над помещением (Y = maxY + 1)
-        for (int x = minX - 1; x <= maxX + 1; x++) {
-            for (int z = minZ - 1; z <= maxZ + 1; z++) {
-                checkPos.set(x, maxY + 1, z);
-                BlockState state = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(state, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(state);
-                    return new LeakInfo(checkPos.immutable(), isDoor, state.isAir() ? "Air" : state.getBlock().getName().getString());
-                }
-            }
-        }
-
-        // 3. Боковые стены X (Западная X = minX - 1, Восточная X = maxX + 1)
-        for (int y = minY; y <= maxY; y++) {
-            for (int z = minZ - 1; z <= maxZ + 1; z++) {
-                // Западная стена
-                checkPos.set(minX - 1, y, z);
-                BlockState stateW = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(stateW, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(stateW);
-                    return new LeakInfo(checkPos.immutable(), isDoor, stateW.isAir() ? "Air" : stateW.getBlock().getName().getString());
-                }
-
-                // Восточная стена
-                checkPos.set(maxX + 1, y, z);
-                BlockState stateE = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(stateE, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(stateE);
-                    return new LeakInfo(checkPos.immutable(), isDoor, stateE.isAir() ? "Air" : stateE.getBlock().getName().getString());
-                }
-            }
-        }
-
-        // 4. Боковые стены Z (Северная Z = minZ - 1, Южная Z = maxZ + 1)
-        for (int y = minY; y <= maxY; y++) {
-            for (int x = minX; x <= maxX; x++) {
-                // Северная стена
-                checkPos.set(x, y, minZ - 1);
-                BlockState stateN = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(stateN, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(stateN);
-                    return new LeakInfo(checkPos.immutable(), isDoor, stateN.isAir() ? "Air" : stateN.getBlock().getName().getString());
-                }
-
-                // Южная стена
-                checkPos.set(x, y, maxZ + 1);
-                BlockState stateS = level.getBlockState(checkPos);
-                if (!AirtightHelper.isAirtight(stateS, level, checkPos)) {
-                    boolean isDoor = isDoorOrTrapdoor(stateS);
-                    return new LeakInfo(checkPos.immutable(), isDoor, stateS.isAir() ? "Air" : stateS.getBlock().getName().getString());
-                }
-            }
-        }
-
-        return null;
+        return new BreachInfo(counter.area, counter.firstPos, counter.firstDoor, counter.hasDoor);
     }
 
-    private boolean isDoorOrTrapdoor(BlockState state) {
+    private static void checkBreach(Level level, BlockPos.MutableBlockPos pos, BreachCounter counter) {
+        BlockState state = level.getBlockState(pos);
+        if (!AirtightHelper.isAirtight(state, level, pos)) {
+            counter.add(pos, isDoorOrTrapdoor(state));
+        }
+    }
+
+    /**
+     * Первая пробоина оболочки (для HUD и сообщений).
+     */
+    @Nullable
+    public LeakInfo findFirstLeak(Level level) {
+        BreachInfo breach = scanBreaches(level);
+        if (breach.firstPos() == null) {
+            return null;
+        }
+        BlockState state = level.getBlockState(breach.firstPos());
+        return new LeakInfo(breach.firstPos(), breach.firstIsDoor(),
+                state.isAir() ? "Air" : state.getBlock().getName().getString());
+    }
+
+    private static boolean isDoorOrTrapdoor(BlockState state) {
         return state.getBlock() instanceof DoorBlock || state.getBlock() instanceof TrapDoorBlock;
     }
 
@@ -448,19 +455,19 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
         if (be.tickCounter % 20 == 0) {
             // Проверка целостности и авто-герметизация
             if (be.cornerA != null && be.cornerB != null) {
+                // One pass over the shell: every breach is summed into one area.
+                BreachInfo breach = be.scanBreaches(serverLevel);
                 if (be.isSealed) {
-                    LeakInfo leak = be.findFirstLeak(serverLevel);
-                    if (leak != null) {
-                        be.lastLeakIsDoor = leak.isDoor();
+                    if (breach.area() > 0) {
+                        be.lastLeakIsDoor = breach.firstIsDoor();
+                        be.lastBreachArea = breach.area();
                         be.breakSeal(serverLevel);
                     }
+                } else if (breach.area() == 0) {
+                    be.reseal(serverLevel);
                 } else {
-                    LeakInfo leak = be.findFirstLeak(serverLevel);
-                    if (leak == null) {
-                        be.reseal(serverLevel);
-                    } else {
-                        be.lastLeakIsDoor = leak.isDoor();
-                    }
+                    be.lastLeakIsDoor = breach.firstIsDoor();
+                    be.lastBreachArea = breach.area();
                 }
             }
 
@@ -484,7 +491,7 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
                 } else {
                     // Разгерметизация: утечка тепла в окружающую среду с учетом сквозняка через открытую дверь
                     be.roomTemperature = com.trd.api.nature.climate.system.room.RoomClimateHelper.updateBreachedRoomTemperature(
-                            be.roomTemperature, ambientTemp, be.volume, be.lastLeakIsDoor
+                            be.roomTemperature, ambientTemp, be.volume, be.lastBreachArea, be.lastLeakIsDoor
                     );
                 }
 

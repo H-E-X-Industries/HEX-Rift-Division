@@ -285,6 +285,8 @@ public class TemperatureCalculator {
     private static final float CONTACT_NEUTRAL = 20.0f;
     /** Жёсткий предел суммарного контактного влияния, °C (см. soft-cap через tanh). */
     private static final float CONTACT_CAP = 18.0f;
+    /** Conductivity of direct contact with hot air (80% of its temperature). */
+    private static final float CONTACT_CONDUCTIVITY = 0.8f;
     /** Доля температуры источника, доходящая до кожи при прямом касании. */
     private static final float CONTACT_TEMP_FRACTION = 0.25f;
 
@@ -336,8 +338,8 @@ public class TemperatureCalculator {
                 continue;
             }
             // Теплопроводность контакта растёт с горячестью блока: 0.25 → 0.9
-            float contactConductivity = 0.25f + 0.65f * Math.min(1.0f, Math.abs(delta) / 60.0f);
-            raw += delta * contactConductivity * 0.3f;
+            // Conductivity of direct contact: 80% of the hot air temperature.
+            raw += delta * CONTACT_CONDUCTIVITY * 0.3f;
         }
 
         // Мягкий предел: tanh не даёт контакту с раскалённым блоком убить мгновенно
