@@ -142,7 +142,7 @@ public final class FloodlightBeamShaders {
                             .setShaderState(CUSTOM_BEAM_SHADER)
                             .setTransparencyState(ADDITIVE_TRANSPARENCY) // GL_ONE, GL_ONE
                             .setWriteMaskState(COLOR_WRITE)              // NO_DEPTH_WRITE
-                            .setCullState(CULL)                          // Front faces only: zero double-edge back-face artifact
+                            .setCullState(NO_CULL)                       // Both faces visible so stepping inside cone never culls walls
                             .setDepthTestState(LEQUAL_DEPTH_TEST)
                             .setLayeringState(NO_FOG_STATE)
                             .createCompositeState(false)
@@ -200,7 +200,7 @@ public final class FloodlightBeamShaders {
                             .setTextureState(new TextureStateShard(texture, true, false))
                             .setTransparencyState(TRANSLUCENT_TRANSPARENCY) // GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA
                             .setWriteMaskState(COLOR_WRITE)                 // NO_DEPTH_WRITE
-                            .setCullState(CULL)                             // Front faces only: zero double-edge artifact
+                            .setCullState(NO_CULL)                          // Both faces visible so stepping inside cone never culls walls
                             .setDepthTestState(LEQUAL_DEPTH_TEST)
                             .setLightmapState(LIGHTMAP)
                             .setOverlayState(OVERLAY)

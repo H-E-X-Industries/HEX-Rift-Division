@@ -7,19 +7,21 @@ import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
 import com.trd.block.basic.industrial.lighting.EmptySocketBlock;
 import com.trd.block.basic.industrial.lighting.LampLightBlock;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
+import com.trd.main.MainRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BeaconBeamBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChainBlock;
 import net.minecraft.world.level.block.FenceBlock;
-import net.minecraft.world.level.block.GlazedTerracottaBlock;
 import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.StainedGlassBlock;
@@ -50,6 +52,14 @@ import java.util.Map;
  */
 public final class LampOpticsHelper {
 
+    // Data-driven reflective block tags (NeoForge 1.21.1 singular data/trd/tags/block/*.json)
+    public static final TagKey<Block> MIRRORS =
+            TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "mirrors"));
+    public static final TagKey<Block> SEMI_REFLECTIVE =
+            TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "semi_reflective"));
+
+    public static final float MIRROR_REFLECTIVITY = 0.92f;
+    public static final float SEMI_REFLECTIVE_REFLECTIVITY = 0.65f;
     public static final float MIN_SPECULAR_REFLECTIVITY = 0.45f;
     public static final float REFRACTIVE_INDEX_AIR = 1.00f;
     public static final float REFRACTIVE_INDEX_WATER = 1.33f;
@@ -195,8 +205,17 @@ public final class LampOpticsHelper {
             return OpticalClass.HARD_BLOCKER;
         }
 
-        // PRIORITY 2: Solid Opaque Blocks (explicitly catches packed_ice, blue_ice, and unpainted solid PaintableWireBlock!)
-        if (state.is(Blocks.PACKED_ICE)
+        // PRIORITY 1B: Colored Stained Glass Blocks & Thin Stained Glass Panes (checked BEFORE SOLID_OPAQUE and thin-obstacle bypass!)
+        if (block instanceof StainedGlassBlock
+                || block instanceof StainedGlassPaneBlock
+                || getGlassTintArgb(level, pos, pos, state) != null) {
+            return OpticalClass.TRANSPARENT;
+        }
+
+        // PRIORITY 2: Solid Opaque Blocks (mirrors, semi-reflective metals, packed/blue ice, and unpainted solid PaintableWireBlock!)
+        if (state.is(MIRRORS)
+                || state.is(SEMI_REFLECTIVE)
+                || state.is(Blocks.PACKED_ICE)
                 || state.is(Blocks.BLUE_ICE)
                 || block instanceof PaintableWireBlock
                 || state.isSolidRender(level, pos)
@@ -277,130 +296,148 @@ public final class LampOpticsHelper {
         return 0.0f;
     }
 
-    public static float getSurfaceReflectivity(BlockState state) {
-        Block block = state.getBlock();
+    /**
+     * Universal stained-glass &amp; stained-glass-pane color extractor (vanilla + modded + camouflaged {@code paintable_wire}):
+     * queries NeoForge's {@link BlockState#getBeaconColorMultiplier} with a {@link BeaconBeamBlock} fallback.
+     * Returns {@code null} for {@code tinted_glass} (hard blocker), clear {@code glass}/{@code glass_pane}, and non-glass blocks.
+     */
+    @Nullable
+    public static Integer getGlassTintArgb(Level level, BlockPos pos, BlockPos originPos, BlockState resolvedState) {
+        if (resolvedState.is(Blocks.TINTED_GLASS)) {
+            return null;
+        }
+        Integer argb = resolvedState.getBeaconColorMultiplier(level, pos, originPos);
+        if (argb != null) {
+            return argb;
+        }
+        if (resolvedState.getBlock() instanceof BeaconBeamBlock beaconBlock) {
+            return beaconBlock.getColor().getTextureDiffuseColor();
+        }
+        return null;
+    }
 
-        // Priority 1 hard absorber: NEVER reflects
-        if (state.is(Blocks.TINTED_GLASS)) {
-            return 0.0f;
+    /**
+     * Returns {@code true} if the resolved optical glass state is a thin glass pane (e.g. {@link StainedGlassPaneBlock})
+     * rather than a full-cube stained glass block.
+     */
+    public static boolean isThinGlassPane(Level level, BlockPos pos, BlockState resolvedState) {
+        Block block = resolvedState.getBlock();
+        if (block instanceof StainedGlassPaneBlock
+                || block instanceof IronBarsBlock
+                || resolvedState.is(Tags.Blocks.GLASS_PANES)) {
+            return true;
+        }
+        return !resolvedState.isCollisionShapeFullBlock(level, pos);
+    }
+
+    /**
+     * Computes vibrant optical RGB tinting and dark-ND attenuation when a floodlight beam passes through a
+     * stained glass block or thin stained glass pane, writing {@code [r, g, b]} into {@code outRgb}
+     * (pre-allocated {@code float[3]} -&gt; zero heap allocations) and returning the extra ND attenuation
+     * factor ({@code 0.45f} for dark neutral glass such as {@code black_stained_glass}, else {@code 1.0f}).
+     *
+     * <ul>
+     *   <li>First colored glass replaces initial warm-white with the lifted glass tint.</li>
+     *   <li>Subsequent colored glass blends {@code 0.30 * cur + 0.70 * next} so contrasting filters
+     *       (e.g., orange -&gt; blue) shift unmistakably toward the new color instead of cancelling to grey.</li>
+     *   <li>Chromatic filters gently lower the minimum RGB channel and lift the peak channel toward
+     *       {@code 0.95f} so stacked stained glass stays vivid against lit green grass and night sky.</li>
+     * </ul>
+     */
+    public static float applyStainedGlassTint(int glassArgb,
+                                              float curR, float curG, float curB,
+                                              boolean alreadyTinted,
+                                              float[] outRgb) {
+        float rawR = ((glassArgb >> 16) & 0xFF) * (1.0f / 255.0f);
+        float rawG = ((glassArgb >> 8) & 0xFF) * (1.0f / 255.0f);
+        float rawB = (glassArgb & 0xFF) * (1.0f / 255.0f);
+        float maxCh = Math.max(rawR, Math.max(rawG, rawB));
+        float minCh = Math.min(rawR, Math.min(rawG, rawB));
+        float chroma = maxCh - minCh;
+
+        float tintR, tintG, tintB;
+        float ndAtten;
+        if (maxCh < 0.22f) {
+            // Dark neutral ND glass (e.g., black_stained_glass): attenuate energy strongly with cool dim tint
+            tintR = 0.42f;
+            tintG = 0.46f;
+            tintB = 0.56f;
+            ndAtten = 0.45f;
+        } else {
+            float lift = Math.min(2.4f, 0.95f / maxCh);
+            float vividR = Mth.clamp(rawR * lift, 0.0f, 1.0f);
+            float vividG = Mth.clamp(rawG * lift, 0.0f, 1.0f);
+            float vividB = Mth.clamp(rawB * lift, 0.0f, 1.0f);
+            tintR = 0.88f * vividR + 0.12f * rawR;
+            tintG = 0.88f * vividG + 0.12f * rawG;
+            tintB = 0.88f * vividB + 0.12f * rawB;
+            ndAtten = 1.0f;
         }
 
-        // High-reflectivity solid opaque ice (R = 0.65 packed_ice, 0.72 blue_ice)
-        if (state.is(Blocks.BLUE_ICE)) {
-            return 0.72f;
-        }
-        if (state.is(Blocks.PACKED_ICE)) {
-            return 0.65f;
-        }
-
-        // High-reflectivity bare/polished metals & crystals (R = 0.65-0.75)
-        if (state.is(Blocks.DIAMOND_BLOCK) || state.is(Blocks.NETHERITE_BLOCK)) {
-            return 0.75f;
-        }
-        if (state.is(Blocks.IRON_BLOCK) || state.is(Blocks.GOLD_BLOCK)
-                || state.is(Blocks.COPPER_BLOCK) || state.is(Blocks.WAXED_COPPER_BLOCK)
-                || state.is(Blocks.EMERALD_BLOCK)
-                || state.is(Blocks.AMETHYST_BLOCK) || state.is(Blocks.BUDDING_AMETHYST)
-                || state.is(BlockTags.ANVIL)
-                || state.is(Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE)
-                || state.is(Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE)) {
-            return 0.68f;
+        float outR, outG, outB;
+        if (!alreadyTinted) {
+            outR = tintR;
+            outG = tintG;
+            outB = tintB;
+        } else {
+            outR = 0.30f * curR + 0.70f * tintR;
+            outG = 0.30f * curG + 0.70f * tintG;
+            outB = 0.30f * curB + 0.70f * tintB;
         }
 
-        // High-reflectivity smooth quartz & glazed terracotta (R = 0.60)
-        if (state.is(Blocks.SMOOTH_QUARTZ) || state.is(Blocks.QUARTZ_BLOCK)
-                || state.is(Blocks.QUARTZ_PILLAR) || state.is(Blocks.QUARTZ_BRICKS)
-                || block instanceof GlazedTerracottaBlock) {
-            return 0.60f;
-        }
-
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
-        if (id != null) {
-            String path = id.getPath();
-            if (!path.contains("ore") && !path.contains("raw_") && !path.contains("oxidized") && !path.contains("weathered")) {
-                if (path.contains("mirror")) {
-                    return 0.75f;
-                }
-                if (path.contains("steel") || path.contains("iron") || path.contains("aluminum")
-                        || path.contains("titanium") || path.contains("chrome") || path.contains("silver")
-                        || path.contains("brass") || path.contains("bronze") || path.contains("copper")
-                        || path.contains("gold") || path.contains("zinc") || path.contains("tin")
-                        || path.contains("tungsten") || path.contains("nickel")) {
-                    return 0.65f;
-                }
+        // For chromatic glass (non-neutral), gently suppress the washed-out floor channel and lift peak to ~0.95
+        if (maxCh >= 0.22f && chroma > 0.08f) {
+            float mMin = Math.min(outR, Math.min(outG, outB));
+            float floorSub = mMin * 0.45f;
+            float sR = Math.max(0.0f, outR - floorSub);
+            float sG = Math.max(0.0f, outG - floorSub);
+            float sB = Math.max(0.0f, outB - floorSub);
+            float sMax = Math.max(sR, Math.max(sG, sB));
+            if (sMax > 0.05f) {
+                float scale = 0.95f / sMax;
+                outR = Mth.clamp(sR * scale, 0.0f, 1.0f);
+                outG = Mth.clamp(sG * scale, 0.0f, 1.0f);
+                outB = Mth.clamp(sB * scale, 0.0f, 1.0f);
             }
         }
 
-        // Rough opaque surfaces (stone, dirt, grass, wood, brick, concrete, wool): stop cleanly with NO specular bounce
+        outRgb[0] = outR;
+        outRgb[1] = outG;
+        outRgb[2] = outB;
+        return ndAtten;
+    }
+
+    /**
+     * Data-driven specular reflectivity driven by {@code trd:mirrors} ({@code 0.92f}) and
+     * {@code trd:semi_reflective} ({@code 0.65f}) block tags. Always checks {@code MIRRORS} first.
+     */
+    public static float getSurfaceReflectivity(BlockState state) {
+        if (state.is(Blocks.TINTED_GLASS)) {
+            return 0.0f;
+        }
+        if (state.is(MIRRORS)) {
+            return MIRROR_REFLECTIVITY;
+        }
+        if (state.is(SEMI_REFLECTIVE)) {
+            return SEMI_REFLECTIVE_REFLECTIVITY;
+        }
         return 0.0f;
     }
 
     /**
-     * Calibrated per-bounce energy retention specifically for multi-bounce Floodlight 2.0 specular chains
-     * (leaving E27/T8 {@link #getSurfaceReflectivity} untouched):
-     * <ul>
-     *   <li>High-reflectance opaque ice ({@code packed_ice}, {@code blue_ice}): {@code 0.82f}</li>
-     *   <li>Mirrors &amp; diamond/netherite blocks: {@code 0.78f}</li>
-     *   <li>Reflective metals ({@code iron_block}, gold, copper, industrial steel/metals): {@code 0.72f}</li>
-     *   <li>Smooth quartz &amp; glazed terracotta: {@code 0.62f}</li>
-     *   <li>All non-reflective solid blocks ({@code tinted_glass}, stone, concrete, wood, etc.): {@code 0.0f}</li>
-     * </ul>
+     * Level-aware specular reflectivity lookup that resolves camouflaged {@link PaintableWireBlock} facades
+     * before querying {@code trd:mirrors} and {@code trd:semi_reflective}.
      */
-    public static float getFloodlightBounceReflectivity(BlockState state) {
-        Block block = state.getBlock();
+    public static float getSurfaceReflectivity(Level level, BlockPos pos, BlockState rawState) {
+        return getSurfaceReflectivity(resolveOpticalState(level, pos, rawState));
+    }
 
-        // Priority 1 hard absorber: NEVER reflects
-        if (state.is(Blocks.TINTED_GLASS)) {
-            return 0.0f;
-        }
+    public static boolean isMirrorSurface(BlockState resolvedState) {
+        return !resolvedState.is(Blocks.TINTED_GLASS) && resolvedState.is(MIRRORS);
+    }
 
-        // High-reflectance solid opaque ice (packed_ice, blue_ice)
-        if (state.is(Blocks.BLUE_ICE) || state.is(Blocks.PACKED_ICE)) {
-            return 0.82f;
-        }
-
-        // High-reflectance crystals & mirrors
-        if (state.is(Blocks.DIAMOND_BLOCK) || state.is(Blocks.NETHERITE_BLOCK)) {
-            return 0.78f;
-        }
-
-        // Reflective metals (iron, gold, copper, steel/industrial metal blocks)
-        if (state.is(Blocks.IRON_BLOCK) || state.is(Blocks.GOLD_BLOCK)
-                || state.is(Blocks.COPPER_BLOCK) || state.is(Blocks.WAXED_COPPER_BLOCK)
-                || state.is(Blocks.EMERALD_BLOCK)
-                || state.is(Blocks.AMETHYST_BLOCK) || state.is(Blocks.BUDDING_AMETHYST)
-                || state.is(BlockTags.ANVIL)
-                || state.is(Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE)
-                || state.is(Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE)) {
-            return 0.72f;
-        }
-
-        // Smooth quartz & glazed terracotta
-        if (state.is(Blocks.SMOOTH_QUARTZ) || state.is(Blocks.QUARTZ_BLOCK)
-                || state.is(Blocks.QUARTZ_PILLAR) || state.is(Blocks.QUARTZ_BRICKS)
-                || block instanceof GlazedTerracottaBlock) {
-            return 0.62f;
-        }
-
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
-        if (id != null) {
-            String path = id.getPath();
-            if (!path.contains("ore") && !path.contains("raw_") && !path.contains("oxidized") && !path.contains("weathered")) {
-                if (path.contains("mirror")) {
-                    return 0.78f;
-                }
-                if (path.contains("steel") || path.contains("iron") || path.contains("aluminum")
-                        || path.contains("titanium") || path.contains("chrome") || path.contains("silver")
-                        || path.contains("brass") || path.contains("bronze") || path.contains("copper")
-                        || path.contains("gold") || path.contains("zinc") || path.contains("tin")
-                        || path.contains("tungsten") || path.contains("nickel")) {
-                    return 0.72f;
-                }
-            }
-        }
-
-        // Rough opaque surfaces (stone, concrete, wood, dirt, wool, unpainted paintable_wire): stop immediately
-        return 0.0f;
+    public static float getFloodlightBounceReflectivity(BlockState resolvedState) {
+        return getSurfaceReflectivity(resolvedState);
     }
 
     // ==================== E27 & T8 PHYSICS RAY BUNDLE SOLVERS ====================
@@ -840,7 +877,9 @@ public final class LampOpticsHelper {
             return true;
         }
         if (cls == OpticalClass.SOLID_OPAQUE) {
-            return bs.is(Blocks.PACKED_ICE) || bs.is(Blocks.BLUE_ICE)
+            return bs.is(MIRRORS)
+                    || bs.is(SEMI_REFLECTIVE)
+                    || bs.is(Blocks.PACKED_ICE) || bs.is(Blocks.BLUE_ICE)
                     || bs.getBlock() instanceof PaintableWireBlock
                     || bs.isCollisionShapeFullBlock(level, scratchPos);
         }

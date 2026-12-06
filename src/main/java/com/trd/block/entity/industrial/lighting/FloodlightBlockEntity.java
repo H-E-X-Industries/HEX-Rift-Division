@@ -76,13 +76,26 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private static final int CLIENT_OPTICS_INTERVAL = 10;     // Lightweight staggered client sync validation (zero alloc)
     private static final float LIGHT_SAMPLE_STEP = 2.0f;      // Strict 2.0-block axial sampling along every surviving ray
     private static final float OUTER_RAY_LIGHT_SCALE = 0.90f; // Cohesive Gaussian edge weighting (never brighter than center)
-    public static final int MAX_BOUNCES = 3;                  // Up to 3 coherent specular bounces (4 total segments: primary + 3 bounces)
+    public static final int MAX_BOUNCES = 3;                  // Up to 3 coherent reflections on trd:mirrors
+    private static final int MAX_SEMI_REFLECTIVE_BOUNCES = 2; // Up to 2 coherent reflections on trd:semi_reflective
+    public static final int MAX_GLASS_SPLITS = 4;             // Up to 4 stained-glass color-tint splits
+    public static final int MAX_BEAM_SEGMENTS = 8;            // Primary + up to 3 reflections + up to 4 glass splits
     private static final float MIN_BOUNCE_ENERGY = 0.20f;
     private static final float MIN_REMAINING_RANGE = 1.0f;
-    private static final float MIN_SPECULAR_REFLECTIVITY = 0.45f; // Strictly high-reflectivity opaque surfaces (packed/blue ice, metals, quartz, glazed)
+    private static final float MIN_SPECULAR_REFLECTIVITY = 0.45f; // Strictly tag-driven mirrors / semi-reflective surfaces
     private static final float MAX_REFLECTED_DISTANCE = 28.0f;
     private static final float REFL_CONE_TAN = CONE_DIVERGENCE_TAN * 0.65f;
     private static final float REFL_MAX_VISUAL_RADIUS = 1.55f;
+    private static final float PRIMARY_MAX_VISUAL_RADIUS = 100.0f;
+    public static final float DEFAULT_BEAM_R = 1.00f;
+    public static final float DEFAULT_BEAM_G = 0.96f;
+    public static final float DEFAULT_BEAM_B = 0.85f;
+    private static final float GLASS_BLOCK_TRANSMISSION = 0.88f;
+    private static final float GLASS_PANE_TRANSMISSION = 0.94f;
+    private static final float DARK_ND_GLASS_ATTENUATION = 0.45f;
+    private static final int NEXT_NONE = 0;
+    private static final int NEXT_GLASS = 1;
+    private static final int NEXT_REFLECTION = 2;
     private static final float LENS_APERTURE_RADIUS = 0.17f;
     private static final float REFRACTIVE_INDEX_AIR = 1.00f;
     private static final float REFRACTIVE_INDEX_WATER = 1.33f;
@@ -113,29 +126,47 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     public final float[] sectorDistances = new float[SECTOR_COUNT];
 
     /**
-     * Pre-allocated per-bounce reflected beam descriptor shared identically by server ground lighting
-     * and client volumetric beam rendering (zero steady-state heap allocations).
+     * Pre-allocated coherent beam segment descriptor (primary, stained-glass continuation, or specular reflection)
+     * shared identically by server ground lighting and client volumetric beam rendering (zero per-frame heap allocations).
      */
-    public static final class ReflectedSegment {
+    public static final class BeamSegment {
         public float originX, originY, originZ; // Block-local offset relative to worldPosition
-        public float dirX, dirY, dirZ;          // Unit world-space reflected direction
-        public float distance;                  // Clipped segment length
-        public boolean hitWall;                 // True if stopped by a solid blocker
-        public float hitNx, hitNy, hitNz;       // Outward normal of struck obstacle
+        public float dirX, dirY, dirZ;          // Unit world-space direction
+        public float distance;                  // Exact segment length
+        public float r, g, b;                   // Vivid linear RGB tint (0..1)
         public float intensity;                 // Surviving optical energy at segment start (0..1)
+        public float startRadius;               // Exact cone start radius (seamless across glass splices)
+        public float coneTan;                   // Cone divergence tangent
+        public float maxVisualRadius;           // Uncapped on primary leg, REFL_MAX_VISUAL_RADIUS on reflected legs
         public float traveledBefore;            // Cumulative optical path length before this segment
+        public boolean startsAtLens;            // True ONLY on initial segment leaving lens (applies nearFade + nearScatter)
+        public boolean startsAtGlass;           // True on continuation segment exiting colored glass (zero seam/hotspot)
+        public boolean endsAtGlass;             // True if split cleanly at colored glass (no wall end-fade or hit-plane)
+        public boolean hitWall;                 // True if terminated by a solid opaque blocker
+        public float hitNx, hitNy, hitNz;       // Outward normal of struck obstacle
+        public boolean isReflected;             // True if bounceIndex > 0
 
         public void clear() {
             this.originX = this.originY = this.originZ = 0.0f;
             this.dirX = this.dirY = this.dirZ = 0.0f;
             this.distance = 0.0f;
+            this.r = DEFAULT_BEAM_R;
+            this.g = DEFAULT_BEAM_G;
+            this.b = DEFAULT_BEAM_B;
+            this.intensity = 0.0f;
+            this.startRadius = LENS_VISUAL_RADIUS;
+            this.coneTan = CONE_DIVERGENCE_TAN;
+            this.maxVisualRadius = PRIMARY_MAX_VISUAL_RADIUS;
+            this.traveledBefore = 0.0f;
+            this.startsAtLens = false;
+            this.startsAtGlass = false;
+            this.endsAtGlass = false;
             this.hitWall = false;
             this.hitNx = this.hitNy = this.hitNz = 0.0f;
-            this.intensity = 0.0f;
-            this.traveledBefore = 0.0f;
+            this.isReflected = false;
         }
 
-        public void copyFrom(ReflectedSegment other) {
+        public void copyFrom(BeamSegment other) {
             this.originX = other.originX;
             this.originY = other.originY;
             this.originZ = other.originZ;
@@ -143,18 +174,46 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             this.dirY = other.dirY;
             this.dirZ = other.dirZ;
             this.distance = other.distance;
+            this.r = other.r;
+            this.g = other.g;
+            this.b = other.b;
+            this.intensity = other.intensity;
+            this.startRadius = other.startRadius;
+            this.coneTan = other.coneTan;
+            this.maxVisualRadius = other.maxVisualRadius;
+            this.traveledBefore = other.traveledBefore;
+            this.startsAtLens = other.startsAtLens;
+            this.startsAtGlass = other.startsAtGlass;
+            this.endsAtGlass = other.endsAtGlass;
             this.hitWall = other.hitWall;
             this.hitNx = other.hitNx;
             this.hitNy = other.hitNy;
             this.hitNz = other.hitNz;
-            this.intensity = other.intensity;
-            this.traveledBefore = other.traveledBefore;
+            this.isReflected = other.isReflected;
+        }
+
+        public byte packFlags() {
+            int f = 0;
+            if (startsAtLens) f |= 1;
+            if (startsAtGlass) f |= 2;
+            if (endsAtGlass) f |= 4;
+            if (hitWall) f |= 8;
+            if (isReflected) f |= 16;
+            return (byte) f;
+        }
+
+        public void unpackFlags(byte flags) {
+            this.startsAtLens = (flags & 1) != 0;
+            this.startsAtGlass = (flags & 2) != 0;
+            this.endsAtGlass = (flags & 4) != 0;
+            this.hitWall = (flags & 8) != 0;
+            this.isReflected = (flags & 16) != 0;
         }
     }
 
-    // Synced multi-bounce specular reflected volumetric beam chain (up to MAX_BOUNCES = 3 coherent reflections)
-    public final ReflectedSegment[] reflectedSegments = new ReflectedSegment[MAX_BOUNCES];
-    public int reflectedSegmentCount = 0;
+    // Synced coherent beam segment chain (primary + up to 4 glass color-splits + up to 3 specular reflections)
+    public final BeamSegment[] beamSegments = new BeamSegment[MAX_BEAM_SEGMENTS];
+    public int beamSegmentCount = 0;
 
     private int warmupTicks = 0;
     private int cooldownTicks = 0;
@@ -193,29 +252,28 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private final Vector3f scratchReflRight = new Vector3f();
     private final Vector3f scratchReflUp = new Vector3f();
     private final float[] prevSectorSnapshot = new float[SECTOR_COUNT];
-    private final ReflectedSegment[] prevReflSnapshot = new ReflectedSegment[MAX_BOUNCES];
+    private final BeamSegment[] prevSegmentSnapshot = new BeamSegment[MAX_BEAM_SEGMENTS];
+    private final float[] scratchTintRgb = new float[3];
     private boolean centerHitFloor = false;
 
-    // Single coherent center-ray & iterative multi-bounce scratch state (zero steady-state allocations)
-    private boolean centerReflHit = false;
-    private double centerReflOx, centerReflOy, centerReflOz;
-    private double centerReflDx, centerReflDy, centerReflDz;
-    private float centerReflEnergy = 0.0f;
-    private float centerReflIncidentDist = 0.0f;
-    private boolean scratchNextReflAvailable = false;
-    private double scratchNextReflOx, scratchNextReflOy, scratchNextReflOz;
-    private double scratchNextReflDx, scratchNextReflDy, scratchNextReflDz;
-    private float scratchNextReflEnergy = 0.0f;
+    // Iterative multi-segment (glass split + reflection) scratch state (zero steady-state heap allocations)
+    private int scratchNextKind = NEXT_NONE;
+    private double scratchNextOx, scratchNextOy, scratchNextOz;
+    private double scratchNextDx, scratchNextDy, scratchNextDz;
+    private float scratchNextEnergy = 0.0f;
+    private float scratchNextR = DEFAULT_BEAM_R, scratchNextG = DEFAULT_BEAM_G, scratchNextB = DEFAULT_BEAM_B;
+    private boolean scratchNextIsTinted = false;
+    private int scratchSkipGlassX = Integer.MIN_VALUE, scratchSkipGlassY = Integer.MIN_VALUE, scratchSkipGlassZ = Integer.MIN_VALUE;
     private final AABB cachedRenderBoundingBox;
 
     public FloodlightBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.FLOODLIGHT_BE.get(), pos, state);
         Arrays.fill(this.sectorDistances, (float) MAX_DISTANCE);
-        for (int i = 0; i < MAX_BOUNCES; i++) {
-            this.reflectedSegments[i] = new ReflectedSegment();
-            this.prevReflSnapshot[i] = new ReflectedSegment();
+        for (int i = 0; i < MAX_BEAM_SEGMENTS; i++) {
+            this.beamSegments[i] = new BeamSegment();
+            this.prevSegmentSnapshot[i] = new BeamSegment();
         }
-        // Generously encloses full 50-block 8° cone + up to 3 specular reflected segments (zero frustum pop)
+        // Generously encloses full 50-block 8° cone + glass splits & up to 3 specular reflections (zero frustum pop)
         this.cachedRenderBoundingBox = new AABB(pos).inflate(84.0);
     }
 
@@ -466,21 +524,25 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         float prevCenterDist = this.centerDistance;
         boolean prevCenterHitWall = this.centerHitWall;
         float prevCenterHitNx = this.centerHitNx, prevCenterHitNy = this.centerHitNy, prevCenterHitNz = this.centerHitNz;
-        int prevReflCount = this.reflectedSegmentCount;
-        for (int i = 0; i < prevReflCount; i++) {
-            this.prevReflSnapshot[i].copyFrom(this.reflectedSegments[i]);
+        int prevSegCount = this.beamSegmentCount;
+        for (int i = 0; i < prevSegCount; i++) {
+            this.prevSegmentSnapshot[i].copyFrom(this.beamSegments[i]);
         }
         System.arraycopy(this.sectorDistances, 0, this.prevSectorSnapshot, 0, SECTOR_COUNT);
 
         solveBeamOptics(level, pos, state, true);
 
         // ==================== COHERENT OCCLUDED PRIMARY & MULTI-BOUNCE LIGHT DISTRIBUTION ====================
-        // Drive ground lighting strictly from the exact primary & reflected beam segments (up to 3 bounces) used
-        // by the renderer, with per-voxel solid-wall stopping, diagonal corner sealing, and spine-to-node LOS checks.
+        // Drive ground lighting strictly from the exact primary & reflected beam segments (including glass splits
+        // and up to 3 bounces) used by the renderer, with per-voxel solid-wall stopping, diagonal corner sealing,
+        // and spine-to-node LOS checks.
         float warmupRatio = this.currentLightLevel / 15.0f;
         depositPrimaryRayLights(level, pos, warmupRatio);
-        for (int i = 0; i < this.reflectedSegmentCount; i++) {
-            depositReflectedSegmentLights(level, pos, this.reflectedSegments[i], warmupRatio);
+        for (int i = 0; i < this.beamSegmentCount; i++) {
+            BeamSegment seg = this.beamSegments[i];
+            if (seg.isReflected) {
+                depositReflectedSegmentLights(level, pos, seg, warmupRatio);
+            }
         }
 
         // Strict Math.max merge of center-ray Snell-refracted (water/clear-ice) and verified impact nodes
@@ -512,7 +574,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         }
         setChanged();
 
-        // Sync to clients whenever ANY optical distance, hit normal, or reflected bounce segment visibly changed
+        // Sync to clients whenever ANY optical distance, tint, hit normal, or segment parameter visibly changed
         boolean opticsChanged = Math.abs(this.beamDistance - prevBeamDist) > 0.08f
                 || Math.abs(this.centerDistance - prevCenterDist) > 0.08f
                 || this.centerHitWall != prevCenterHitWall
@@ -520,20 +582,23 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                         Math.abs(this.centerHitNx - prevCenterHitNx) > 0.05f
                         || Math.abs(this.centerHitNy - prevCenterHitNy) > 0.05f
                         || Math.abs(this.centerHitNz - prevCenterHitNz) > 0.05f))
-                || this.reflectedSegmentCount != prevReflCount;
+                || this.beamSegmentCount != prevSegCount;
         if (!opticsChanged) {
-            for (int i = 0; i < this.reflectedSegmentCount; i++) {
-                ReflectedSegment cur = this.reflectedSegments[i];
-                ReflectedSegment prev = this.prevReflSnapshot[i];
-                if (Math.abs(cur.distance - prev.distance) > 0.15f
-                        || cur.hitWall != prev.hitWall
-                        || Math.abs(cur.intensity - prev.intensity) > 0.05f
-                        || Math.abs(cur.originX - prev.originX) > 0.15f
-                        || Math.abs(cur.originY - prev.originY) > 0.15f
-                        || Math.abs(cur.originZ - prev.originZ) > 0.15f
-                        || Math.abs(cur.dirX - prev.dirX) > 0.05f
-                        || Math.abs(cur.dirY - prev.dirY) > 0.05f
-                        || Math.abs(cur.dirZ - prev.dirZ) > 0.05f
+            for (int i = 0; i < this.beamSegmentCount; i++) {
+                BeamSegment cur = this.beamSegments[i];
+                BeamSegment prev = this.prevSegmentSnapshot[i];
+                if (Math.abs(cur.distance - prev.distance) > 0.12f
+                        || cur.packFlags() != prev.packFlags()
+                        || Math.abs(cur.r - prev.r) > 0.02f
+                        || Math.abs(cur.g - prev.g) > 0.02f
+                        || Math.abs(cur.b - prev.b) > 0.02f
+                        || Math.abs(cur.intensity - prev.intensity) > 0.04f
+                        || Math.abs(cur.originX - prev.originX) > 0.10f
+                        || Math.abs(cur.originY - prev.originY) > 0.10f
+                        || Math.abs(cur.originZ - prev.originZ) > 0.10f
+                        || Math.abs(cur.dirX - prev.dirX) > 0.04f
+                        || Math.abs(cur.dirY - prev.dirY) > 0.04f
+                        || Math.abs(cur.dirZ - prev.dirZ) > 0.04f
                         || (cur.hitWall && (
                                 Math.abs(cur.hitNx - prev.hitNx) > 0.05f
                                 || Math.abs(cur.hitNy - prev.hitNy) > 0.05f
@@ -558,8 +623,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     /**
      * Single deterministic geometric-optics ray solver shared by BOTH server ({@code collectLights = true})
-     * and client ({@code collectLights = false}) so volumetric beam clipping, specular reflections, and
-     * ground illumination never disagree.
+     * and client ({@code collectLights = false}) so volumetric beam clipping, stained-glass tinting,
+     * specular reflections, and ground illumination never disagree.
      */
     private float solveBeamOptics(Level level, BlockPos pos, BlockState state, boolean collectLights) {
         Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
@@ -586,141 +651,219 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             scratchDesiredLights.clear();
         }
         this.centerHitFloor = false;
-        this.centerReflHit = false;
-        this.centerReflEnergy = 0.0f;
-        this.centerReflIncidentDist = 0.0f;
 
-        FluidState startFluid = level.getFluidState(pos);
-        float initialN = (startFluid.is(Fluids.WATER) || startFluid.is(Fluids.FLOWING_WATER))
-                ? REFRACTIVE_INDEX_WATER : REFRACTIVE_INDEX_AIR;
+        // 1. Unified iterative beam segment chain: primary + up to 4 stained-glass color splits + up to 3 specular bounces
+        clearBeamSegments();
+        double curOx = originX, curOy = originY, curOz = originZ;
+        double curDx = fwdX, curDy = fwdY, curDz = fwdZ;
+        float curEnergy = 1.0f;
+        float curTraveled = 0.0f;
+        float curR = DEFAULT_BEAM_R, curG = DEFAULT_BEAM_G, curB = DEFAULT_BEAM_B;
+        boolean curIsTinted = false;
+        boolean curStartsAtLens = true;
+        boolean curStartsAtGlass = false;
+        float curStartRadius = LENS_VISUAL_RADIUS;
+        float curConeTan = CONE_DIVERGENCE_TAN;
+        float curMaxVisualRadius = PRIMARY_MAX_VISUAL_RADIUS;
+        int bounceCount = 0;
+        int glassSplitCount = 0;
+        int skipGlassX = Integer.MIN_VALUE, skipGlassY = Integer.MIN_VALUE, skipGlassZ = Integer.MIN_VALUE;
 
-        // Ray 0: Exact center optical axis (single coherent source for primary path, reflection, and Snell refraction)
-        this.centerDistance = traceOpticalRay(
-                level, pos,
-                originX, originY, originZ,
-                fwdX, fwdY, fwdZ,
-                1.0f, 0.20f, 0.0f, MAX_DISTANCE, 0, initialN,
-                0, collectLights
-        );
-        // Capture exact solid-obstacle hit distance & outward wall normal along the center visual ray
-        float exactPrimaryDist = clipVisualSegmentToSolidObstacle(
-                level, pos,
-                originX, originY, originZ,
-                fwdX, fwdY, fwdZ,
-                (float) MAX_DISTANCE, true
-        );
-        if (exactPrimaryDist < this.centerDistance) {
-            this.centerDistance = exactPrimaryDist;
-        }
+        float primaryLegDist = 0.0f;
+        boolean primaryLegHitWall = false;
+        float primaryLegNx = 0.0f, primaryLegNy = 0.0f, primaryLegNz = 0.0f;
 
-        // Rays 1..8: Symmetric 8 outer cone rays strictly bounded by centerDistance (used only for occluded lateral width)
-        for (int k = 0; k < SECTOR_COUNT; k++) {
-            float ca = SECTOR_COS[k];
-            float sa = SECTOR_SIN[k];
+        for (int iter = 0; iter < MAX_BEAM_SEGMENTS + 4 && this.beamSegmentCount < MAX_BEAM_SEGMENTS; iter++) {
+            if (curEnergy < 0.04f) {
+                break;
+            }
+            float remainingRange = (float) MAX_DISTANCE - curTraveled;
+            if (bounceCount > 0 && remainingRange < MIN_REMAINING_RANGE) {
+                break;
+            }
+            if (remainingRange <= 0.05f) {
+                break;
+            }
+            float segMaxDist = (bounceCount > 0) ? Math.min(remainingRange, MAX_REFLECTED_DISTANCE) : remainingRange;
+            BeamSegment seg = this.beamSegments[this.beamSegmentCount];
+            boolean canEmitMore = (this.beamSegmentCount + 1 < MAX_BEAM_SEGMENTS);
 
-            double offX = scratchRight.x * ca + scratchUp.x * sa;
-            double offY = scratchRight.y * ca + scratchUp.y * sa;
-            double offZ = scratchRight.z * ca + scratchUp.z * sa;
-
-            double rx = originX + offX * LENS_APERTURE_RADIUS;
-            double ry = originY + offY * LENS_APERTURE_RADIUS;
-            double rz = originZ + offZ * LENS_APERTURE_RADIUS;
-
-            scratchVec.set(
-                    (float) (fwdX + offX * CONE_DIVERGENCE_TAN),
-                    (float) (fwdY + offY * CONE_DIVERGENCE_TAN),
-                    (float) (fwdZ + offZ * CONE_DIVERGENCE_TAN)
-            ).normalize();
-
-            float sDist = traceOpticalRay(
+            float exactDist = traceBeamSegment(
                     level, pos,
-                    rx, ry, rz,
-                    scratchVec.x(), scratchVec.y(), scratchVec.z(),
-                    1.0f, 0.10f, 0.0f, this.centerDistance, 0, initialN,
-                    k + 1, collectLights
+                    curOx, curOy, curOz,
+                    curDx, curDy, curDz,
+                    segMaxDist, curEnergy, curTraveled,
+                    curR, curG, curB, curIsTinted,
+                    curStartRadius, curConeTan, curMaxVisualRadius,
+                    curStartsAtLens, curStartsAtGlass,
+                    bounceCount, glassSplitCount, canEmitMore,
+                    skipGlassX, skipGlassY, skipGlassZ,
+                    seg
             );
-            this.sectorDistances[k] = Math.min(sDist, this.centerDistance);
+
+            if (this.scratchNextKind == NEXT_GLASS) {
+                if (bounceCount == 0) {
+                    primaryLegDist += exactDist;
+                }
+                float endRadius = Math.min(curStartRadius + exactDist * curConeTan, curMaxVisualRadius);
+                if (exactDist > 0.05f) {
+                    // Keep incoming segment ending cleanly at the glass surface; start seamless continuation right after it
+                    this.beamSegmentCount++;
+                    curStartsAtLens = false;
+                    curStartsAtGlass = true;
+                } else {
+                    // Glass sits directly touching the lens/mirror (< 0.05b): reuse this slot directly as tinted beam
+                    seg.clear();
+                }
+                curStartRadius = endRadius;
+                curOx = this.scratchNextOx;
+                curOy = this.scratchNextOy;
+                curOz = this.scratchNextOz;
+                curEnergy = this.scratchNextEnergy;
+                curR = this.scratchNextR;
+                curG = this.scratchNextG;
+                curB = this.scratchNextB;
+                curIsTinted = this.scratchNextIsTinted;
+                curTraveled += exactDist;
+                glassSplitCount++;
+                skipGlassX = this.scratchSkipGlassX;
+                skipGlassY = this.scratchSkipGlassY;
+                skipGlassZ = this.scratchSkipGlassZ;
+                continue;
+            }
+
+            // Segment ended at a solid wall, sealed diagonal corner, or open-air range limit
+            if (bounceCount == 0) {
+                primaryLegDist += exactDist;
+                primaryLegHitWall = seg.hitWall;
+                primaryLegNx = seg.hitNx;
+                primaryLegNy = seg.hitNy;
+                primaryLegNz = seg.hitNz;
+            }
+
+            float minKeepDist = (bounceCount == 0) ? 0.12f : 0.25f;
+            if (exactDist > minKeepDist) {
+                this.beamSegmentCount++;
+            } else {
+                seg.clear();
+                break;
+            }
+
+            if (this.scratchNextKind == NEXT_REFLECTION
+                    && bounceCount < MAX_BOUNCES
+                    && this.scratchNextEnergy >= MIN_BOUNCE_ENERGY
+                    && this.beamSegmentCount < MAX_BEAM_SEGMENTS) {
+                curTraveled += exactDist;
+                bounceCount++;
+                curOx = this.scratchNextOx;
+                curOy = this.scratchNextOy;
+                curOz = this.scratchNextOz;
+                curDx = this.scratchNextDx;
+                curDy = this.scratchNextDy;
+                curDz = this.scratchNextDz;
+                curEnergy = this.scratchNextEnergy;
+                // Inherit exact tinted RGB color across mirror/semi-reflective reflections!
+                curStartsAtLens = false;
+                curStartsAtGlass = false;
+                curStartRadius = Mth.clamp(LENS_VISUAL_RADIUS + curTraveled * CONE_DIVERGENCE_TAN * 0.35f, 0.24f, 0.85f);
+                curConeTan = REFL_CONE_TAN;
+                curMaxVisualRadius = REFL_MAX_VISUAL_RADIUS;
+                skipGlassX = skipGlassY = skipGlassZ = Integer.MIN_VALUE;
+                continue;
+            }
+            break;
         }
+
+        this.centerDistance = primaryLegDist;
+        this.centerHitWall = primaryLegHitWall;
+        this.centerHitNx = primaryLegNx;
+        this.centerHitNy = primaryLegNy;
+        this.centerHitNz = primaryLegNz;
         this.beamDistance = this.centerDistance;
 
-        // Coherent multi-bounce specular reflection chain (up to MAX_BOUNCES = 3 reflections)
-        // derived iteratively from Ray 0's exact impact & Law of Reflection (zero splitting, zero wall bleed!)
-        clearReflectedBeamState();
-        if (this.centerReflHit && this.centerReflEnergy >= MIN_BOUNCE_ENERGY) {
-            double curOx = this.centerReflOx;
-            double curOy = this.centerReflOy;
-            double curOz = this.centerReflOz;
-            double curDx = this.centerReflDx;
-            double curDy = this.centerReflDy;
-            double curDz = this.centerReflDz;
-            float curEnergy = this.centerReflEnergy;
-            float curTraveled = this.centerReflIncidentDist;
+        // 2. Server-side primary energy sampling + water/clear-ice Snell refraction + bounded sector cone width
+        if (collectLights) {
+            FluidState startFluid = level.getFluidState(pos);
+            float initialN = (startFluid.is(Fluids.WATER) || startFluid.is(Fluids.FLOWING_WATER))
+                    ? REFRACTIVE_INDEX_WATER : REFRACTIVE_INDEX_AIR;
 
-            for (int bounceIdx = 0; bounceIdx < MAX_BOUNCES; bounceIdx++) {
-                if (curEnergy < MIN_BOUNCE_ENERGY) {
-                    break;
-                }
-                float remainingRange = (float) MAX_DISTANCE - curTraveled;
-                if (remainingRange < MIN_REMAINING_RANGE) {
-                    break;
-                }
-                float segMaxDist = Math.min(remainingRange, MAX_REFLECTED_DISTANCE);
-                ReflectedSegment seg = this.reflectedSegments[bounceIdx];
-                boolean allowNextBounce = (bounceIdx + 1 < MAX_BOUNCES);
+            float opticalCenterDist = traceOpticalRay(
+                    level, pos,
+                    originX, originY, originZ,
+                    fwdX, fwdY, fwdZ,
+                    1.0f, 0.20f, 0.0f, Math.max(0.1f, this.centerDistance), 0, initialN,
+                    0, true
+            );
+            if (opticalCenterDist < this.centerDistance && !primaryLegHitWall) {
+                this.centerDistance = opticalCenterDist;
+                this.beamDistance = opticalCenterDist;
+            }
 
-                float exactDist = traceReflectedBounceSegment(
+            // Symmetric 8 outer cone rays strictly bounded by centerDistance (used only for occluded lateral width)
+            for (int k = 0; k < SECTOR_COUNT; k++) {
+                float ca = SECTOR_COS[k];
+                float sa = SECTOR_SIN[k];
+
+                double offX = scratchRight.x * ca + scratchUp.x * sa;
+                double offY = scratchRight.y * ca + scratchUp.y * sa;
+                double offZ = scratchRight.z * ca + scratchUp.z * sa;
+
+                double rx = originX + offX * LENS_APERTURE_RADIUS;
+                double ry = originY + offY * LENS_APERTURE_RADIUS;
+                double rz = originZ + offZ * LENS_APERTURE_RADIUS;
+
+                scratchVec.set(
+                        (float) (fwdX + offX * CONE_DIVERGENCE_TAN),
+                        (float) (fwdY + offY * CONE_DIVERGENCE_TAN),
+                        (float) (fwdZ + offZ * CONE_DIVERGENCE_TAN)
+                ).normalize();
+
+                float sDist = traceOpticalRay(
                         level, pos,
-                        curOx, curOy, curOz,
-                        curDx, curDy, curDz,
-                        segMaxDist, curEnergy, curTraveled,
-                        allowNextBounce, seg
+                        rx, ry, rz,
+                        scratchVec.x(), scratchVec.y(), scratchVec.z(),
+                        1.0f, 0.10f, 0.0f, this.centerDistance, 0, initialN,
+                        k + 1, true
                 );
-                if (exactDist <= 0.25f) {
-                    seg.clear();
-                    break;
-                }
-                this.reflectedSegmentCount = bounceIdx + 1;
-
-                if (!allowNextBounce || !this.scratchNextReflAvailable || this.scratchNextReflEnergy < MIN_BOUNCE_ENERGY) {
-                    break;
-                }
-                curOx = this.scratchNextReflOx;
-                curOy = this.scratchNextReflOy;
-                curOz = this.scratchNextReflOz;
-                curDx = this.scratchNextReflDx;
-                curDy = this.scratchNextReflDy;
-                curDz = this.scratchNextReflDz;
-                curEnergy = this.scratchNextReflEnergy;
-                curTraveled += exactDist;
+                this.sectorDistances[k] = Math.min(sDist, this.centerDistance);
             }
         }
         return this.beamDistance;
     }
 
-    private void clearReflectedBeamState() {
-        this.reflectedSegmentCount = 0;
-        for (int i = 0; i < MAX_BOUNCES; i++) {
-            this.reflectedSegments[i].clear();
+    private void clearBeamSegments() {
+        this.beamSegmentCount = 0;
+        for (int i = 0; i < MAX_BEAM_SEGMENTS; i++) {
+            this.beamSegments[i].clear();
         }
     }
 
     /**
-     * Exact zero-allocation 3D DDA raycast along one reflected bounce segment ({@code bounce 1..MAX_BOUNCES}):
-     * stops strictly at the first solid blocker ({@code HARD_BLOCKER} = tinted_glass, {@code SOLID_OPAQUE} = walls,
-     * packed_ice, blue_ice, metals, solid-painted {@code paintable_wire}, or sealed diagonal corners), populates
-     * {@code outSeg}, and prepares the next coherent Law-of-Reflection bounce if the struck face is reflective
-     * and surviving energy stays {@code >= MIN_BOUNCE_ENERGY}.
+     * Unified zero-allocation voxel-accurate 3D DDA tracer for one coherent beam segment (primary,
+     * glass continuation, or specular reflection).
+     * <ol>
+     *   <li>Checks colored stained glass blocks AND thin stained glass panes FIRST (before solid/thin bypass),
+     *       splitting seamlessly at the exact glass surface with vibrant RGB mixing and anti-double-tint tracking.</li>
+     *   <li>Terminates strictly on {@code HARD_BLOCKER} ({@code tinted_glass}), {@code SOLID_OPAQUE}
+     *       (full walls, {@code trd:mirrors}, {@code trd:semi_reflective}, solid-painted {@code paintable_wire}),
+     *       or sealed diagonal corners, preparing the next tag-driven specular bounce while inheriting color.</li>
+     * </ol>
      */
-    private float traceReflectedBounceSegment(Level level, BlockPos selfPos,
-                                              double ox, double oy, double oz,
-                                              double dx, double dy, double dz,
-                                              float maxSegDist, float startEnergy, float traveledBefore,
-                                              boolean allowNextBounce, ReflectedSegment outSeg) {
+    private float traceBeamSegment(Level level, BlockPos selfPos,
+                                   double ox, double oy, double oz,
+                                   double dx, double dy, double dz,
+                                   float maxSegDist, float startEnergy, float traveledBefore,
+                                   float r, float g, float b, boolean isTinted,
+                                   float startRadius, float coneTan, float maxVisualRadius,
+                                   boolean startsAtLens, boolean startsAtGlass,
+                                   int bounceIndex, int glassSplitCount, boolean canEmitMore,
+                                   int skipGlassX, int skipGlassY, int skipGlassZ,
+                                   BeamSegment outSeg) {
         outSeg.clear();
-        this.scratchNextReflAvailable = false;
-        this.scratchNextReflEnergy = 0.0f;
+        this.scratchNextKind = NEXT_NONE;
+        this.scratchNextEnergy = 0.0f;
 
-        if (maxSegDist < MIN_REMAINING_RANGE || startEnergy < MIN_BOUNCE_ENERGY) {
+        if (maxSegDist <= 0.05f || startEnergy < 0.04f) {
             return 0.0f;
         }
 
@@ -730,8 +873,17 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         outSeg.dirX = (float) dx;
         outSeg.dirY = (float) dy;
         outSeg.dirZ = (float) dz;
+        outSeg.r = r;
+        outSeg.g = g;
+        outSeg.b = b;
         outSeg.intensity = Mth.clamp(startEnergy, 0.0f, 1.0f);
+        outSeg.startRadius = startRadius;
+        outSeg.coneTan = coneTan;
+        outSeg.maxVisualRadius = maxVisualRadius;
         outSeg.traveledBefore = traveledBefore;
+        outSeg.startsAtLens = startsAtLens;
+        outSeg.startsAtGlass = startsAtGlass;
+        outSeg.isReflected = (bounceIndex > 0);
 
         int vx = Mth.floor(ox);
         int vy = Mth.floor(oy);
@@ -752,14 +904,17 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         double tCur = 0.0;
         int enterNx = 0, enterNy = 0, enterNz = 0;
         float curEnergy = startEnergy;
+        int selfX = selfPos.getX(), selfY = selfPos.getY(), selfZ = selfPos.getZ();
 
         for (int step = 0; step < 96 && tCur < maxSegDist; step++) {
             double tNext = Math.min(Math.min(tMaxX, tMaxY), Math.min(tMaxZ, maxSegDist));
             double voxelLen = Math.max(0.0, tNext - tCur);
 
-            // Skip only a <0.08b grazing skin inside the mirror face we just bounced off
-            boolean skipMirrorGrazing = (step == 0 && tNext < 0.08);
-            if (!skipMirrorGrazing) {
+            boolean skipSelf = (bounceIndex == 0 && startsAtLens && vx == selfX && vy == selfY && vz == selfZ);
+            boolean skipMirrorGrazing = (bounceIndex > 0 && !startsAtGlass && step == 0 && tNext < 0.08);
+            boolean isSameGlassVoxel = (vx == skipGlassX && vy == skipGlassY && vz == skipGlassZ);
+
+            if (!skipSelf && !skipMirrorGrazing && !isSameGlassVoxel) {
                 scratchPos.set(vx, vy, vz);
                 if (!level.isLoaded(scratchPos)) {
                     outSeg.distance = (float) tCur;
@@ -769,8 +924,79 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 BlockState bs = LampOpticsHelper.resolveOpticalState(level, scratchPos, level.getBlockState(scratchPos));
                 OpticalClass matClass = classifyOpticalBlock(level, scratchPos, bs);
 
-                if (matClass == OpticalClass.HARD_BLOCKER || matClass == OpticalClass.SOLID_OPAQUE) {
+                // ==================== PRIORITY 1B: STAINED GLASS BLOCKS & THIN PANES (BEFORE THIN BYPASS!) ====================
+                Integer glassArgb = (matClass != OpticalClass.HARD_BLOCKER)
+                        ? LampOpticsHelper.getGlassTintArgb(level, scratchPos, selfPos, bs)
+                        : null;
+                if (glassArgb != null) {
+                    boolean isPane = LampOpticsHelper.isThinGlassPane(level, scratchPos, bs);
+                    boolean hitGlass = false;
+                    double hitDist = tCur;
+                    double hitX = ox + dx * tCur;
+                    double hitY = oy + dy * tCur;
+                    double hitZ = oz + dz * tCur;
+
+                    if (!isPane) {
+                        hitGlass = true;
+                    } else {
+                        VoxelShape shape = bs.getShape(level, scratchPos);
+                        if (!shape.isEmpty()) {
+                            double c0 = Math.max(0.0, tCur - 0.005);
+                            double c1 = Math.min(maxSegDist, tNext + 0.005);
+                            BlockHitResult hit = shape.clip(
+                                    new Vec3(ox + dx * c0, oy + dy * c0, oz + dz * c0),
+                                    new Vec3(ox + dx * c1, oy + dy * c1, oz + dz * c1),
+                                    scratchPos
+                            );
+                            if (hit != null) {
+                                hitGlass = true;
+                                Vec3 loc = hit.getLocation();
+                                hitX = loc.x;
+                                hitY = loc.y;
+                                hitZ = loc.z;
+                                hitDist = Math.sqrt((hitX - ox) * (hitX - ox)
+                                        + (hitY - oy) * (hitY - oy)
+                                        + (hitZ - oz) * (hitZ - oz));
+                            }
+                        }
+                    }
+
+                    if (hitGlass) {
+                        float ndAtten = LampOpticsHelper.applyStainedGlassTint(
+                                glassArgb, r, g, b, isTinted, this.scratchTintRgb);
+                        float trans = isPane ? GLASS_PANE_TRANSMISSION : GLASS_BLOCK_TRANSMISSION;
+                        float nextEnergy = curEnergy * trans * ndAtten;
+
+                        if (glassSplitCount < MAX_GLASS_SPLITS && canEmitMore) {
+                            outSeg.distance = (float) hitDist;
+                            outSeg.endsAtGlass = true;
+                            outSeg.hitWall = false;
+
+                            this.scratchNextKind = NEXT_GLASS;
+                            this.scratchNextOx = hitX;
+                            this.scratchNextOy = hitY;
+                            this.scratchNextOz = hitZ;
+                            this.scratchNextDx = dx;
+                            this.scratchNextDy = dy;
+                            this.scratchNextDz = dz;
+                            this.scratchNextEnergy = nextEnergy;
+                            this.scratchNextR = this.scratchTintRgb[0];
+                            this.scratchNextG = this.scratchTintRgb[1];
+                            this.scratchNextB = this.scratchTintRgb[2];
+                            this.scratchNextIsTinted = true;
+                            this.scratchSkipGlassX = vx;
+                            this.scratchSkipGlassY = vy;
+                            this.scratchSkipGlassZ = vz;
+                            return outSeg.distance;
+                        } else {
+                            // Glass split budget reached: still transmit cleanly without blocking
+                            curEnergy = nextEnergy;
+                        }
+                    }
+                } else if (matClass == OpticalClass.HARD_BLOCKER || matClass == OpticalClass.SOLID_OPAQUE) {
                     boolean guaranteedFullCube = (matClass == OpticalClass.HARD_BLOCKER)
+                            || bs.is(LampOpticsHelper.MIRRORS)
+                            || bs.is(LampOpticsHelper.SEMI_REFLECTIVE)
                             || bs.is(Blocks.PACKED_ICE)
                             || bs.is(Blocks.BLUE_ICE)
                             || bs.isSolidRender(level, scratchPos)
@@ -796,9 +1022,11 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                         if (!shape.isEmpty()) {
                             double clipStartT = Math.max(0.0, tCur - 0.005);
                             double clipEndT = Math.min(maxSegDist, tNext + 0.005);
-                            Vec3 segStart = new Vec3(ox + dx * clipStartT, oy + dy * clipStartT, oz + dz * clipStartT);
-                            Vec3 segEnd = new Vec3(ox + dx * clipEndT, oy + dy * clipEndT, oz + dz * clipEndT);
-                            BlockHitResult hit = shape.clip(segStart, segEnd, scratchPos);
+                            BlockHitResult hit = shape.clip(
+                                    new Vec3(ox + dx * clipStartT, oy + dy * clipStartT, oz + dz * clipStartT),
+                                    new Vec3(ox + dx * clipEndT, oy + dy * clipEndT, oz + dz * clipEndT),
+                                    scratchPos
+                            );
                             if (hit != null) {
                                 hitSolid = true;
                                 Vec3 loc = hit.getLocation();
@@ -815,30 +1043,40 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     if (hitSolid) {
                         outSeg.distance = (float) hitDist;
                         outSeg.hitWall = true;
+                        outSeg.endsAtGlass = false;
                         outSeg.hitNx = (float) nx;
                         outSeg.hitNy = (float) ny;
                         outSeg.hitNz = (float) nz;
 
-                        // Prepare next specular reflection ONLY if struck solid face is reflective and energy >= 0.20
-                        if (allowNextBounce && matClass == OpticalClass.SOLID_OPAQUE) {
-                            float reflectivity = getFloodlightBounceReflectivity(bs);
-                            float nextEnergy = curEnergy * reflectivity;
-                            if (reflectivity >= MIN_SPECULAR_REFLECTIVITY && nextEnergy >= MIN_BOUNCE_ENERGY) {
-                                double dot = dx * nx + dy * ny + dz * nz;
-                                if (dot < -1.0e-4) {
-                                    double rdx = dx - 2.0 * dot * nx;
-                                    double rdy = dy - 2.0 * dot * ny;
-                                    double rdz = dz - 2.0 * dot * nz;
-                                    double rLen = Math.sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
-                                    if (rLen > 1.0e-6) {
-                                        this.scratchNextReflAvailable = true;
-                                        this.scratchNextReflOx = hitX + nx * 0.03;
-                                        this.scratchNextReflOy = hitY + ny * 0.03;
-                                        this.scratchNextReflOz = hitZ + nz * 0.03;
-                                        this.scratchNextReflDx = rdx / rLen;
-                                        this.scratchNextReflDy = rdy / rLen;
-                                        this.scratchNextReflDz = rdz / rLen;
-                                        this.scratchNextReflEnergy = nextEnergy;
+                        // Tag-driven specular reflection: trd:mirrors (0.92, up to 3 bounces) vs trd:semi_reflective (0.62, up to 2 bounces)
+                        if (canEmitMore && matClass == OpticalClass.SOLID_OPAQUE) {
+                            float reflectivity = LampOpticsHelper.getFloodlightBounceReflectivity(bs);
+                            int maxBouncesForFace = LampOpticsHelper.isMirrorSurface(bs)
+                                    ? MAX_BOUNCES
+                                    : MAX_SEMI_REFLECTIVE_BOUNCES;
+                            if (bounceIndex < maxBouncesForFace && reflectivity >= MIN_SPECULAR_REFLECTIVITY) {
+                                float nextEnergy = curEnergy * reflectivity;
+                                if (nextEnergy >= MIN_BOUNCE_ENERGY) {
+                                    double dot = dx * nx + dy * ny + dz * nz;
+                                    if (dot < -1.0e-4) {
+                                        double rdx = dx - 2.0 * dot * nx;
+                                        double rdy = dy - 2.0 * dot * ny;
+                                        double rdz = dz - 2.0 * dot * nz;
+                                        double rLen = Math.sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+                                        if (rLen > 1.0e-6) {
+                                            this.scratchNextKind = NEXT_REFLECTION;
+                                            this.scratchNextOx = hitX + nx * 0.03;
+                                            this.scratchNextOy = hitY + ny * 0.03;
+                                            this.scratchNextOz = hitZ + nz * 0.03;
+                                            this.scratchNextDx = rdx / rLen;
+                                            this.scratchNextDy = rdy / rLen;
+                                            this.scratchNextDz = rdz / rLen;
+                                            this.scratchNextEnergy = nextEnergy;
+                                            this.scratchNextR = r;
+                                            this.scratchNextG = g;
+                                            this.scratchNextB = b;
+                                            this.scratchNextIsTinted = isTinted;
+                                        }
                                     }
                                 }
                             }
@@ -886,6 +1124,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 }
                 outSeg.distance = (float) tNext;
                 outSeg.hitWall = true;
+                outSeg.endsAtGlass = false;
                 outSeg.hitNx = (float) nx;
                 outSeg.hitNy = (float) ny;
                 outSeg.hitNz = (float) nz;
@@ -915,159 +1154,6 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     }
 
     /**
-     * Exact zero-allocation 3D DDA raycast along a single visual beam segment (primary or reflected)
-     * that strictly stops at the very first solid blocker ({@code HARD_BLOCKER} = tinted_glass,
-     * {@code SOLID_OPAQUE} = walls, packed_ice, blue_ice, metals, or solid-painted {@code paintable_wire})
-     * and records its outward block face normal for hit-plane cone/disc projection.
-     */
-    private float clipVisualSegmentToSolidObstacle(Level level, BlockPos selfPos,
-                                                   double ox, double oy, double oz,
-                                                   double dx, double dy, double dz,
-                                                   float maxSegDist, boolean isPrimary) {
-        if (isPrimary) {
-            this.centerHitWall = false;
-            this.centerHitNx = this.centerHitNy = this.centerHitNz = 0.0f;
-        }
-        if (maxSegDist <= 0.05f) {
-            return 0.0f;
-        }
-
-        int vx = Mth.floor(ox);
-        int vy = Mth.floor(oy);
-        int vz = Mth.floor(oz);
-
-        int stepX = dx > 1.0e-7 ? 1 : (dx < -1.0e-7 ? -1 : 0);
-        int stepY = dy > 1.0e-7 ? 1 : (dy < -1.0e-7 ? -1 : 0);
-        int stepZ = dz > 1.0e-7 ? 1 : (dz < -1.0e-7 ? -1 : 0);
-
-        double tDeltaX = stepX != 0 ? Math.abs(1.0 / dx) : 1.0e30;
-        double tDeltaY = stepY != 0 ? Math.abs(1.0 / dy) : 1.0e30;
-        double tDeltaZ = stepZ != 0 ? Math.abs(1.0 / dz) : 1.0e30;
-
-        double tMaxX = stepX > 0 ? ((vx + 1.0) - ox) * tDeltaX : (stepX < 0 ? (ox - vx) * tDeltaX : 1.0e30);
-        double tMaxY = stepY > 0 ? ((vy + 1.0) - oy) * tDeltaY : (stepY < 0 ? (oy - vy) * tDeltaY : 1.0e30);
-        double tMaxZ = stepZ > 0 ? ((vz + 1.0) - oz) * tDeltaZ : (stepZ < 0 ? (oz - vz) * tDeltaZ : 1.0e30);
-
-        double tCur = 0.0;
-        int enterNx = 0, enterNy = 0, enterNz = 0;
-        int selfX = selfPos.getX(), selfY = selfPos.getY(), selfZ = selfPos.getZ();
-
-        for (int step = 0; step < 96 && tCur < maxSegDist; step++) {
-            double tNext = Math.min(Math.min(tMaxX, tMaxY), Math.min(tMaxZ, maxSegDist));
-
-            boolean skipSelf = isPrimary && (vx == selfX && vy == selfY && vz == selfZ);
-            // For reflected beams, skip only a <0.08b grazing start inside the mirror face we just bounced off
-            boolean skipMirrorGrazing = !isPrimary && step == 0 && tNext < 0.08;
-            if (!skipSelf && !skipMirrorGrazing) {
-                scratchPos.set(vx, vy, vz);
-                if (!level.isLoaded(scratchPos)) {
-                    return (float) tCur;
-                }
-
-                BlockState bs = LampOpticsHelper.resolveOpticalState(level, scratchPos, level.getBlockState(scratchPos));
-                OpticalClass matClass = classifyOpticalBlock(level, scratchPos, bs);
-
-                if (matClass == OpticalClass.HARD_BLOCKER || matClass == OpticalClass.SOLID_OPAQUE) {
-                    boolean guaranteedFullCube = (matClass == OpticalClass.HARD_BLOCKER)
-                            || bs.is(Blocks.PACKED_ICE)
-                            || bs.is(Blocks.BLUE_ICE)
-                            || bs.isSolidRender(level, scratchPos)
-                            || bs.getLightBlock(level, scratchPos) >= 15
-                            || bs.isCollisionShapeFullBlock(level, scratchPos);
-
-                    boolean hitSolid = false;
-                    double hitDist = tCur;
-                    double nx = enterNx, ny = enterNy, nz = enterNz;
-
-                    if (guaranteedFullCube) {
-                        hitSolid = true;
-                        if (nx == 0.0 && ny == 0.0 && nz == 0.0) {
-                            if (Math.abs(dx) >= Math.abs(dy) && Math.abs(dx) >= Math.abs(dz)) nx = -Math.signum(dx);
-                            else if (Math.abs(dy) >= Math.abs(dz)) ny = -Math.signum(dy);
-                            else nz = -Math.signum(dz);
-                        }
-                    } else {
-                        VoxelShape shape = bs.getShape(level, scratchPos);
-                        if (!shape.isEmpty()) {
-                            double clipStartT = Math.max(0.0, tCur - 0.005);
-                            double clipEndT = Math.min(maxSegDist, tNext + 0.005);
-                            Vec3 segStart = new Vec3(ox + dx * clipStartT, oy + dy * clipStartT, oz + dz * clipStartT);
-                            Vec3 segEnd = new Vec3(ox + dx * clipEndT, oy + dy * clipEndT, oz + dz * clipEndT);
-                            BlockHitResult hit = shape.clip(segStart, segEnd, scratchPos);
-                            if (hit != null) {
-                                hitSolid = true;
-                                Vec3 loc = hit.getLocation();
-                                hitDist = Math.sqrt((loc.x - ox) * (loc.x - ox)
-                                        + (loc.y - oy) * (loc.y - oy)
-                                        + (loc.z - oz) * (loc.z - oz));
-                                Direction face = hit.getDirection();
-                                nx = face.getStepX();
-                                ny = face.getStepY();
-                                nz = face.getStepZ();
-                            }
-                        }
-                    }
-
-                    if (hitSolid) {
-                        if (isPrimary) {
-                            this.centerHitWall = true;
-                            this.centerHitNx = (float) nx;
-                            this.centerHitNy = (float) ny;
-                            this.centerHitNz = (float) nz;
-                        }
-                        return (float) hitDist;
-                    }
-                }
-            }
-
-            if (tNext >= maxSegDist - 1.0e-5) {
-                return maxSegDist;
-            }
-
-            // Advance DDA to next voxel with simultaneous-corner diagonal sealing (matching LampOpticsHelper)
-            boolean advX = (stepX != 0) && (tMaxX <= tNext + 1.0e-4);
-            boolean advY = (stepY != 0) && (tMaxY <= tNext + 1.0e-4);
-            boolean advZ = (stepZ != 0) && (tMaxZ <= tNext + 1.0e-4);
-            int axisCount = (advX ? 1 : 0) + (advY ? 1 : 0) + (advZ ? 1 : 0);
-            if (axisCount >= 2 && isDiagonalCornerSealed(level, vx, vy, vz,
-                    advX ? stepX : 0, advY ? stepY : 0, advZ ? stepZ : 0, scratchCornerPos)) {
-                double nx = advX ? -stepX : 0.0;
-                double ny = advY ? -stepY : 0.0;
-                double nz = advZ ? -stepZ : 0.0;
-                double nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
-                if (nLen > 1.0e-5) {
-                    nx /= nLen; ny /= nLen; nz /= nLen;
-                }
-                if (isPrimary) {
-                    this.centerHitWall = true;
-                    this.centerHitNx = (float) nx;
-                    this.centerHitNy = (float) ny;
-                    this.centerHitNz = (float) nz;
-                }
-                return (float) tNext;
-            }
-
-            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
-                vx += stepX;
-                tCur = tMaxX;
-                tMaxX += tDeltaX;
-                enterNx = -stepX; enterNy = 0; enterNz = 0;
-            } else if (tMaxY <= tMaxZ) {
-                vy += stepY;
-                tCur = tMaxY;
-                tMaxY += tDeltaY;
-                enterNx = 0; enterNy = -stepY; enterNz = 0;
-            } else {
-                vz += stepZ;
-                tCur = tMaxZ;
-                tMaxZ += tDeltaZ;
-                enterNx = 0; enterNy = 0; enterNz = -stepZ;
-            }
-        }
-        return (float) Math.min(tCur, maxSegDist);
-    }
-
-    /**
      * Checks whether a simultaneous multi-axis DDA corner step is sealed by two orthogonal solid blockers
      * (zero allocations, matching {@link LampOpticsHelper}).
      */
@@ -1092,7 +1178,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             return true;
         }
         if (cls == OpticalClass.SOLID_OPAQUE) {
-            return bs.is(Blocks.PACKED_ICE)
+            return bs.is(LampOpticsHelper.MIRRORS)
+                    || bs.is(LampOpticsHelper.SEMI_REFLECTIVE)
+                    || bs.is(Blocks.PACKED_ICE)
                     || bs.is(Blocks.BLUE_ICE)
                     || bs.isSolidRender(level, tempPos)
                     || bs.getLightBlock(level, tempPos) >= 15
@@ -1157,7 +1245,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     return false;
                 }
                 if (cls == OpticalClass.SOLID_OPAQUE) {
-                    boolean fullCube = bs.is(Blocks.PACKED_ICE)
+                    boolean fullCube = bs.is(LampOpticsHelper.MIRRORS)
+                            || bs.is(LampOpticsHelper.SEMI_REFLECTIVE)
+                            || bs.is(Blocks.PACKED_ICE)
                             || bs.is(Blocks.BLUE_ICE)
                             || bs.isSolidRender(level, scratchLosPos)
                             || bs.getLightBlock(level, scratchLosPos) >= 15
@@ -1325,8 +1415,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
      * wall (even 1-block-thick walls), and projects smoothly to grass with solid-block LOS verification.
      */
     private void depositReflectedSegmentLights(ServerLevel level, BlockPos selfPos,
-                                               ReflectedSegment seg, float warmupRatio) {
-        if (seg.distance <= 0.35f || seg.intensity <= 0.05f) {
+                                               BeamSegment seg, float warmupRatio) {
+        if (seg.distance <= 0.15f || seg.intensity <= 0.05f) {
             return;
         }
         double ox = selfPos.getX() + seg.originX;
@@ -1352,12 +1442,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         scratchReflRight.set((float) dx, (float) dy, (float) dz).cross(scratchReflUp).normalize();
         scratchReflUp.set(scratchReflRight).cross((float) dx, (float) dy, (float) dz).normalize();
 
-        float reflStartR = Mth.clamp(
-                LENS_VISUAL_RADIUS + seg.traveledBefore * CONE_DIVERGENCE_TAN * 0.35f,
-                0.24f, 0.85f
-        );
-        float maxLightT = Math.max(0.0f, seg.distance - 0.15f);
-        if (maxLightT < 0.25f) {
+        float reflStartR = seg.startRadius;
+        float maxLightT = seg.endsAtGlass ? seg.distance : Math.max(0.0f, seg.distance - 0.15f);
+        if (maxLightT < 0.15f) {
             return;
         }
 
@@ -1386,7 +1473,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             double tNext = Math.min(Math.min(tMaxX, tMaxY), Math.min(tMaxZ, maxLightT));
             double voxelLen = Math.max(0.0, tNext - tCur);
 
-            boolean skipMirrorGrazing = (step == 0 && tNext < 0.08);
+            boolean skipMirrorGrazing = (!seg.startsAtGlass && step == 0 && tNext < 0.08);
+            boolean skipStartGlassAtten = (seg.startsAtGlass && step == 0);
             if (!skipMirrorGrazing) {
                 scratchPos.set(vx, vy, vz);
                 if (!level.isLoaded(scratchPos)) {
@@ -1399,7 +1487,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     break;
                 }
                 if (cls == OpticalClass.SOLID_OPAQUE) {
-                    boolean fullCube = bs.is(Blocks.PACKED_ICE)
+                    boolean fullCube = bs.is(LampOpticsHelper.MIRRORS)
+                            || bs.is(LampOpticsHelper.SEMI_REFLECTIVE)
+                            || bs.is(Blocks.PACKED_ICE)
                             || bs.is(Blocks.BLUE_ICE)
                             || bs.isSolidRender(level, scratchPos)
                             || bs.getLightBlock(level, scratchPos) >= 15
@@ -1424,7 +1514,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     segEnergy *= (float) Math.exp(-WATER_ABSORPTION_COEFF * voxelLen);
                 } else if (cls == OpticalClass.REFRACTIVE_CLEAR_ICE && voxelLen > 0.0) {
                     segEnergy *= (float) Math.exp(-ICE_ABSORPTION_COEFF * voxelLen);
-                } else if (cls == OpticalClass.TRANSPARENT) {
+                } else if (cls == OpticalClass.TRANSPARENT && !skipStartGlassAtten) {
                     VoxelShape shape = bs.getShape(level, scratchPos);
                     if (!shape.isEmpty()) {
                         double c0 = Math.max(0.0, tCur - 0.005);
@@ -1810,7 +1900,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 // ==================== PRIORITY 2: SOLID OPAQUE BLOCKS (PACKED_ICE, BLUE_ICE, METALS, WALLS) ====================
                 // 0% transmission — STOP FORWARD RAY DEAD + specular Law of Reflection ONLY if R >= 0.45!
                 if (matClass == OpticalClass.SOLID_OPAQUE) {
-                    boolean guaranteedFullCube = bs.is(Blocks.PACKED_ICE)
+                    boolean guaranteedFullCube = bs.is(LampOpticsHelper.MIRRORS)
+                            || bs.is(LampOpticsHelper.SEMI_REFLECTIVE)
+                            || bs.is(Blocks.PACKED_ICE)
                             || bs.is(Blocks.BLUE_ICE)
                             || bs.isSolidRender(level, scratchPos)
                             || bs.getLightBlock(level, scratchPos) >= 15
@@ -1873,31 +1965,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                             }
                         }
 
-                        // Specular Law of Reflection: r = d - 2*(d·n)*n (STRICTLY Ray 0; iterative loop chains up to 3 bounces)
-                        if (primaryRayIdx == 0 && bounce < MAX_BOUNCES) {
-                            float reflectivity = getFloodlightBounceReflectivity(bs);
-                            float reflectedEnergy = energy * reflectivity;
-                            if (reflectivity >= MIN_SPECULAR_REFLECTIVITY && reflectedEnergy >= MIN_BOUNCE_ENERGY) {
-                                double dot = dx * nx + dy * ny + dz * nz;
-                                if (dot < -1.0e-4) {
-                                    double rdx = dx - 2.0 * dot * nx;
-                                    double rdy = dy - 2.0 * dot * ny;
-                                    double rdz = dz - 2.0 * dot * nz;
-                                    double rLen = Math.sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
-                                    if (rLen > 1.0e-6) {
-                                        this.centerReflHit = true;
-                                        this.centerReflOx = hitX + nx * 0.03;
-                                        this.centerReflOy = hitY + ny * 0.03;
-                                        this.centerReflOz = hitZ + nz * 0.03;
-                                        this.centerReflDx = rdx / rLen;
-                                        this.centerReflDy = rdy / rLen;
-                                        this.centerReflDz = rdz / rLen;
-                                        this.centerReflEnergy = reflectedEnergy;
-                                        this.centerReflIncidentDist = traveledDist + (float) hitDist;
-                                    }
-                                }
-                            }
-                        }
+                        // Specular bounces & stained-glass splits are handled by the unified iterative traceBeamSegment chain
                         return (float) hitDist;
                     }
                 } else if (matClass == OpticalClass.OPEN_AIR
@@ -1988,7 +2056,18 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                         BlockHitResult hit = shape.clip(segStart, segEnd, scratchPos);
 
                         if (hit != null) {
-                            energy *= getTransparentTransmittance(bs);
+                            Integer glassArgb = LampOpticsHelper.getGlassTintArgb(level, scratchPos, selfPos, bs);
+                            if (glassArgb != null) {
+                                float rawR = ((glassArgb >> 16) & 0xFF) * (1.0f / 255.0f);
+                                float rawG = ((glassArgb >> 8) & 0xFF) * (1.0f / 255.0f);
+                                float rawB = (glassArgb & 0xFF) * (1.0f / 255.0f);
+                                float ndAtten = Math.max(rawR, Math.max(rawG, rawB)) < 0.22f ? DARK_ND_GLASS_ATTENUATION : 1.0f;
+                                float trans = LampOpticsHelper.isThinGlassPane(level, scratchPos, bs)
+                                        ? GLASS_PANE_TRANSMISSION : GLASS_BLOCK_TRANSMISSION;
+                                energy *= trans * ndAtten;
+                            } else {
+                                energy *= getTransparentTransmittance(bs);
+                            }
                         }
                         if (collectLights) {
                             nextSecondarySampleT = recordOpenSegment(primaryRayIdx, ox, oy, oz, dx, dy, dz,
@@ -2133,11 +2212,11 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             activeLightLevels.clear();
             setChanged();
         }
-        if (this.beamDistance != 0.0f || this.reflectedSegmentCount > 0) {
+        if (this.beamDistance != 0.0f || this.beamSegmentCount > 0) {
             this.beamDistance = 0.0f;
             this.centerDistance = 0.0f;
             Arrays.fill(this.sectorDistances, 0.0f);
-            clearReflectedBeamState();
+            clearBeamSegments();
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
         }
     }
@@ -2274,10 +2353,10 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         }
         tag.putIntArray("SectorDist", packedSectors);
 
-        tag.putInt("ReflCount", reflectedSegmentCount);
-        for (int i = 0; i < reflectedSegmentCount; i++) {
-            ReflectedSegment seg = reflectedSegments[i];
-            String p = "Refl" + i;
+        tag.putInt("SegCount", beamSegmentCount);
+        for (int i = 0; i < beamSegmentCount; i++) {
+            BeamSegment seg = beamSegments[i];
+            String p = "Seg" + i;
             tag.putFloat(p + "Ox", seg.originX);
             tag.putFloat(p + "Oy", seg.originY);
             tag.putFloat(p + "Oz", seg.originZ);
@@ -2285,14 +2364,20 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             tag.putFloat(p + "Dy", seg.dirY);
             tag.putFloat(p + "Dz", seg.dirZ);
             tag.putFloat(p + "Dist", seg.distance);
-            tag.putBoolean(p + "HitWall", seg.hitWall);
-            if (seg.hitWall) {
-                tag.putFloat(p + "HitNx", seg.hitNx);
-                tag.putFloat(p + "HitNy", seg.hitNy);
-                tag.putFloat(p + "HitNz", seg.hitNz);
-            }
+            tag.putFloat(p + "R", seg.r);
+            tag.putFloat(p + "G", seg.g);
+            tag.putFloat(p + "B", seg.b);
             tag.putFloat(p + "Int", seg.intensity);
+            tag.putFloat(p + "SRad", seg.startRadius);
+            tag.putFloat(p + "Tan", seg.coneTan);
+            tag.putFloat(p + "MRad", seg.maxVisualRadius);
             tag.putFloat(p + "Trav", seg.traveledBefore);
+            tag.putByte(p + "Flags", seg.packFlags());
+            if (seg.hitWall) {
+                tag.putFloat(p + "Nx", seg.hitNx);
+                tag.putFloat(p + "Ny", seg.hitNy);
+                tag.putFloat(p + "Nz", seg.hitNz);
+            }
         }
 
         long[] positions = activeLightLevels.keySet().stream().mapToLong(BlockPos::asLong).toArray();
@@ -2333,12 +2418,12 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             Arrays.fill(sectorDistances, beamDistance);
         }
 
-        clearReflectedBeamState();
-        if (tag.contains("ReflCount")) {
-            int count = Mth.clamp(tag.getInt("ReflCount"), 0, MAX_BOUNCES);
+        clearBeamSegments();
+        if (tag.contains("SegCount")) {
+            int count = Mth.clamp(tag.getInt("SegCount"), 0, MAX_BEAM_SEGMENTS);
             for (int i = 0; i < count; i++) {
-                ReflectedSegment seg = reflectedSegments[i];
-                String p = "Refl" + i;
+                BeamSegment seg = beamSegments[i];
+                String p = "Seg" + i;
                 seg.originX = tag.getFloat(p + "Ox");
                 seg.originY = tag.getFloat(p + "Oy");
                 seg.originZ = tag.getFloat(p + "Oz");
@@ -2346,35 +2431,22 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 seg.dirY = tag.getFloat(p + "Dy");
                 seg.dirZ = tag.getFloat(p + "Dz");
                 seg.distance = tag.getFloat(p + "Dist");
-                seg.hitWall = tag.getBoolean(p + "HitWall");
-                if (seg.hitWall) {
-                    seg.hitNx = tag.getFloat(p + "HitNx");
-                    seg.hitNy = tag.getFloat(p + "HitNy");
-                    seg.hitNz = tag.getFloat(p + "HitNz");
-                }
+                seg.r = tag.contains(p + "R") ? tag.getFloat(p + "R") : DEFAULT_BEAM_R;
+                seg.g = tag.contains(p + "G") ? tag.getFloat(p + "G") : DEFAULT_BEAM_G;
+                seg.b = tag.contains(p + "B") ? tag.getFloat(p + "B") : DEFAULT_BEAM_B;
                 seg.intensity = tag.getFloat(p + "Int");
+                seg.startRadius = tag.contains(p + "SRad") ? tag.getFloat(p + "SRad") : LENS_VISUAL_RADIUS;
+                seg.coneTan = tag.contains(p + "Tan") ? tag.getFloat(p + "Tan") : CONE_DIVERGENCE_TAN;
+                seg.maxVisualRadius = tag.contains(p + "MRad") ? tag.getFloat(p + "MRad") : PRIMARY_MAX_VISUAL_RADIUS;
                 seg.traveledBefore = tag.getFloat(p + "Trav");
+                seg.unpackFlags(tag.getByte(p + "Flags"));
+                if (seg.hitWall) {
+                    seg.hitNx = tag.getFloat(p + "Nx");
+                    seg.hitNy = tag.getFloat(p + "Ny");
+                    seg.hitNz = tag.getFloat(p + "Nz");
+                }
             }
-            reflectedSegmentCount = count;
-        } else if (tag.getBoolean("HasRefl")) {
-            // Backward-compatible load for saves created under single-bounce schema
-            ReflectedSegment seg = reflectedSegments[0];
-            seg.originX = tag.getFloat("ReflOx");
-            seg.originY = tag.getFloat("ReflOy");
-            seg.originZ = tag.getFloat("ReflOz");
-            seg.dirX = tag.getFloat("ReflDx");
-            seg.dirY = tag.getFloat("ReflDy");
-            seg.dirZ = tag.getFloat("ReflDz");
-            seg.distance = tag.getFloat("ReflDist");
-            seg.hitWall = tag.getBoolean("ReflHitWall");
-            if (seg.hitWall) {
-                seg.hitNx = tag.getFloat("ReflHitNx");
-                seg.hitNy = tag.getFloat("ReflHitNy");
-                seg.hitNz = tag.getFloat("ReflHitNz");
-            }
-            seg.intensity = tag.getFloat("ReflInt");
-            seg.traveledBefore = tag.getFloat("ReflIncDist");
-            reflectedSegmentCount = 1;
+            beamSegmentCount = count;
         }
 
         activeLightLevels.clear();

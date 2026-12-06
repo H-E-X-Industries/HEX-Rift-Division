@@ -23,19 +23,40 @@ void main() {
         float edge = ndv > 0.0 ? pow(ndv, 1.85) : 0.0;
 
         float t = clamp(vUV.y, 0.0, 1.0);
-        float nearFade = smoothstep(0.0, 0.045, t);
-        float nearScatter = 1.0 + 0.35 * exp(-t * 6.5);
+        // Unpack segment boundary modes from vMode.y bitmask:
+        // startMode (bits 0..1): 0 = lens (soft nearFade + nearScatter), 1 = mirror, 2 = glass splice (seamless 1.0)
+        // endMode   (bits 2..3): 0 = open air (cubic fade to 0 by 0.88), 1 = solid wall (smoothstep feather), 2 = glass splice
+        int startMode = vMode.y & 3;
+        int endMode = (vMode.y >> 2) & 3;
+
+        float nearFade;
+        float nearScatter;
+        if (startMode == 0) {
+            nearFade = smoothstep(0.0, 0.045, t);
+            nearScatter = 1.0 + 0.35 * exp(-t * 6.5);
+        } else if (startMode == 1) {
+            nearFade = smoothstep(0.0, 0.025, t);
+            nearScatter = 1.0;
+        } else {
+            // Glass continuation: zero dark seam and zero hotspot at the glass surface
+            nearFade = 1.0;
+            nearScatter = 1.0;
+        }
+
         float axial;
-        if (vMode.y == 0) {
+        if (endMode == 0) {
             // Open-air beam: smooth zero-slope cubic ease-out reaching exact 0.0 by t = 0.88
             float u = clamp(t / 0.88, 0.0, 1.0);
             float inv = 1.0 - u;
             axial = nearFade * inv * inv * inv;
-        } else {
+        } else if (endMode == 1) {
             // Obstacle-clipped beam: bright along shaft, then smoothstep end-feather to exact 0.0
             // across the final 16% so exposed clipped tips against dark sky never draw concentric arcs
             float endSoft = smoothstep(1.0, 0.84, t);
             axial = nearFade * (1.0 - 0.35 * t) * endSoft;
+        } else {
+            // Stained-glass splice: continuous luminous transmission right into the glass face
+            axial = nearFade * (1.0 - 0.12 * t);
         }
         axial *= nearScatter;
 
