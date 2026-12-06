@@ -32,6 +32,9 @@ public final class BlockHeatRules {
 
     /** Порог, °C, с которого блок начинает накапливать прогрев (MAX_VALUE — не горит). */
     public static float igniteTemp(BlockState state) {
+        if (isPlant(state)) {
+            return 80.0f;
+        }
         if (isGrass(state)) {
             return 110.0f;
         }
@@ -70,6 +73,19 @@ public final class BlockHeatRules {
             target = ModBlocks.WASTE_PRESSURE_PLATE.get().defaultBlockState();
         }
         return target == null ? null : copyProperties(state, target);
+    }
+
+    /** Растения (трава, цветы, саженцы, посевы): сгорают без выжженной формы. */
+    private static boolean isPlant(BlockState state) {
+        return state.is(BlockTags.REPLACEABLE_BY_TREES)
+                || state.is(BlockTags.SAPLINGS)
+                || state.is(BlockTags.CROPS)
+                || state.is(BlockTags.FLOWERS)
+                || state.is(Blocks.SHORT_GRASS)
+                || state.is(Blocks.TALL_GRASS)
+                || state.is(Blocks.FERN)
+                || state.is(Blocks.LARGE_FERN)
+                || state.is(Blocks.DEAD_BUSH);
     }
 
     private static boolean isGrass(BlockState state) {

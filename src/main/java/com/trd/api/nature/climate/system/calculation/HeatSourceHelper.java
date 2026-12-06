@@ -985,6 +985,8 @@ public final class HeatSourceHelper {
 
     /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
     public static final float CONTACT_FRACTION = 0.6f;
+    /** Приборы с корпусом отдают воздуху вчетверо меньше: их жар заключён внутри. */
+    public static final float ACTIVE_CONTACT_FRACTION = 0.15f;
 
     /**
      * Температура, которую источник создаёт в точке: плюс для нагревателя,
@@ -1011,7 +1013,8 @@ public final class HeatSourceHelper {
         // Вплотную к источнику воздушный зазор тонкий: блок получает долю
         // температуры самого источника, а не ослабленное излучение.
         if (distance <= 1.5 && source.effectiveHeat() > 0.0f) {
-            magnitude = Math.max(magnitude, Math.abs(source.sourceTemp()) * CONTACT_FRACTION);
+            float contactFraction = source.def().isPassive() ? CONTACT_FRACTION : ACTIVE_CONTACT_FRACTION;
+            magnitude = Math.max(magnitude, Math.abs(source.sourceTemp()) * contactFraction);
         }
         if (magnitude <= 0.0f) {
             return 0.0f;

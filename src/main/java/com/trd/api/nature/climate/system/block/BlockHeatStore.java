@@ -41,7 +41,7 @@ public final class BlockHeatStore extends SavedData {
     /** Предел записей, чтобы база не разрослась. */
     private static final int MAX_ENTRIES = 20_000;
     /** Сколько блоков максимум проверяется на игрока за секунду. */
-    private static final int MAX_SAMPLES_PER_PLAYER = 256;
+    private static final int MAX_SAMPLES_PER_PLAYER = 1024;
     /** Температура, при которой прогрев набирается со скоростью 1/сек. */
     private static final float FULL_TEMP = 320.0f;
     /** Остывание прогрева в секунду без нагрева. */
@@ -49,7 +49,7 @@ public final class BlockHeatStore extends SavedData {
     /** Прогрев, после которого блок поджигается. */
     private static final float IGNITE_PROGRESS = 0.5f;
     /** Минимальное внешнее тепловое воздействие, делающее источник физичным вне комнаты. */
-    private static final float EXTERNAL_INFLUENCE_MIN = 20.0f;
+    private static final float EXTERNAL_INFLUENCE_MIN = 5.0f;
     /** Сколько тиков живёт внешнее воздействие без обновления. */
     private static final long EXTERNAL_HOLD_TICKS = 20L;
 
@@ -116,7 +116,7 @@ public final class BlockHeatStore extends SavedData {
             if (sources.isEmpty()) {
                 continue;
             }
-            LongOpenHashSet candidates = collectBoundaryCells(sources);
+            LongOpenHashSet candidates = collectInfluenceCells(sources);
             LongIterator it = candidates.iterator();
             while (it.hasNext()) {
                 long key = it.nextLong();
@@ -172,14 +172,58 @@ public final class BlockHeatStore extends SavedData {
     }
 
     /** Позиции на границе источников: соседи каждой клетки источника, без повторов. */
-    private static LongOpenHashSet collectBoundaryCells(List<HeatSourceHelper.HeatSource> sources) {
+    /**
+     * Позиции в зоне теплового влияния: сначала вплотную к источникам (самое
+     * горячее), затем весь объём в пределах эффективного радиуса. Ограничено
+     * {@link #MAX_SAMPLES_PER_PLAYER}, поэтому огромные разливы не съедают TPS.
+     */
+    private static LongOpenHashSet collectInfluenceCells(List<HeatSourceHelper.HeatSource> sources) {
         LongOpenHashSet candidates = new LongOpenHashSet();
+
+        // Фаза 1: воздух вплотную к источнику (гарантированно, даже при лимите).
         for (HeatSourceHelper.HeatSource source : sources) {
             for (BlockPos cell : source.cells()) {
                 for (Direction dir : Direction.values()) {
                     candidates.add(cell.relative(dir).asLong());
                     if (candidates.size() >= MAX_SAMPLES_PER_PLAYER) {
                         return candidates;
+                    }
+                }
+            }
+        }
+
+        // Фаза 2: остальная зона радиуса. Расстояние считается до габарита
+        // источника, а не до каждого блока, поэтому это дёшево.
+        for (HeatSourceHelper.HeatSource source : sources) {
+            double radius = source.radius();
+            if (radius <= 0.0) {
+                continue;
+            }
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            for (BlockPos cell : source.cells()) {
+                minX = Math.min(minX, cell.getX());
+                minY = Math.min(minY, cell.getY());
+                minZ = Math.min(minZ, cell.getZ());
+                maxX = Math.max(maxX, cell.getX());
+                maxY = Math.max(maxY, cell.getY());
+                maxZ = Math.max(maxZ, cell.getZ());
+            }
+            int r = (int) Math.ceil(radius);
+            double rSq = radius * radius;
+            for (int x = minX - r; x <= maxX + r; x++) {
+                for (int y = minY - r; y <= maxY + r; y++) {
+                    for (int z = minZ - r; z <= maxZ + r; z++) {
+                        int dx = Math.max(Math.max(minX - x, 0), x - maxX);
+                        int dy = Math.max(Math.max(minY - y, 0), y - maxY);
+                        int dz = Math.max(Math.max(minZ - z, 0), z - maxZ);
+                        if (dx * dx + dy * dy + dz * dz > rSq) {
+                            continue;
+                        }
+                        candidates.add(BlockPos.asLong(x, y, z));
+                        if (candidates.size() >= MAX_SAMPLES_PER_PLAYER) {
+                            return candidates;
+                        }
                     }
                 }
             }
