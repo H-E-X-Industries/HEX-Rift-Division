@@ -107,26 +107,30 @@ public final class HeatSourceHelper {
      * @param cells     блоки, из которых состоит источник
      */
     public record HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp,
-                             List<BlockPos> cells, float efficiency, float conductivityRamp) {
+                             List<BlockPos> cells, float efficiency, float conductivityRamp,
+                             CellBounds bounds) {
 
         public HeatSource {
             cells = (cells == null || cells.isEmpty()) ? List.of(pos) : List.copyOf(cells);
             conductivityRamp = Mth.clamp(conductivityRamp, 0.0f, 1.0f);
+            if (bounds == null) {
+                bounds = CellBounds.of(cells);
+            }
         }
 
         /** Обычный одиночный блок-источник полной эффективности. */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp) {
-            this(pos, def, power, sourceTemp, List.of(pos), 1.0f, 1.0f);
+            this(pos, def, power, sourceTemp, List.of(pos), 1.0f, 1.0f, null);
         }
 
         /** Одиночный источник с живым запасом (пассивный блок в комнате). */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp, float efficiency) {
-            this(pos, def, power, sourceTemp, List.of(pos), efficiency, 1.0f);
+            this(pos, def, power, sourceTemp, List.of(pos), efficiency, 1.0f, null);
         }
 
         /** Источник из нескольких клеток полной эффективности. */
         public HeatSource(BlockPos pos, HeatSourceDef def, float power, float sourceTemp, List<BlockPos> cells) {
-            this(pos, def, power, sourceTemp, cells, 1.0f, 1.0f);
+            this(pos, def, power, sourceTemp, cells, 1.0f, 1.0f, null);
         }
 
         /**
@@ -157,6 +161,57 @@ public final class HeatSourceHelper {
                 return base;
             }
             return base * def.heatRadiusScale(effectiveHeat());
+        }
+
+        /** Габарит клеток источника: нужен для O(1) оценки расстояния. */
+        public record CellBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+
+            static CellBounds of(List<BlockPos> cells) {
+                int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+                int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+                for (BlockPos cell : cells) {
+                    minX = Math.min(minX, cell.getX());
+                    minY = Math.min(minY, cell.getY());
+                    minZ = Math.min(minZ, cell.getZ());
+                    maxX = Math.max(maxX, cell.getX());
+                    maxY = Math.max(maxY, cell.getY());
+                    maxZ = Math.max(maxZ, cell.getZ());
+                }
+                return new CellBounds(minX, minY, minZ, maxX, maxY, maxZ);
+            }
+
+            /** Квадрат расстояния от точки до габарита (нижняя граница до любой клетки). */
+            double distanceSqr(Vec3 point) {
+                double dx = Math.max(Math.max(minX - point.x, 0.0), point.x - (maxX + 1));
+                double dy = Math.max(Math.max(minY - point.y, 0.0), point.y - (maxY + 1));
+                double dz = Math.max(Math.max(minZ - point.z, 0.0), point.z - (maxZ + 1));
+                return dx * dx + dy * dy + dz * dz;
+            }
+        }
+
+        /**
+         * Верхняя граница модуля температуры источника в точке — для точного отсева.
+         * Расстояние до габарита не больше расстояния до клетки, а спад убывает
+         * с расстоянием, поэтому оценка никогда не ниже реального значения.
+         */
+        public float magnitudeUpperBound(Vec3 point) {
+            double radius = radius();
+            if (radius <= 0.0) {
+                return 0.0f;
+            }
+            double distance = Math.sqrt(bounds.distanceSqr(point));
+            if (distance > radius) {
+                return 0.0f;
+            }
+            float p = def.falloffExponent();
+            float factor = (float) (distance / radius);
+            float falloff = (float) (Math.pow(1.0 - factor, p) * (1.0 + p * factor));
+            float bound = effectiveHeat() * falloff;
+            if (distance <= 1.5 && effectiveHeat() > 0.0f) {
+                float contactFraction = def.isPassive() ? CONTACT_FRACTION : ACTIVE_CONTACT_FRACTION;
+                bound = Math.max(bound, Math.abs(sourceTemp) * contactFraction);
+            }
+            return bound;
         }
 
         /**
@@ -196,7 +251,26 @@ public final class HeatSourceHelper {
     /** Максимум блоков в одном кластере (лавовое озеро, ледник). */
     private static final int MAX_CLUSTER_CELLS = 96;
 
+    /**
+     * Кэш списков источников в пределах одного тика: одна и та же точка
+     * (игрок) не сканируется дважды разными системами за тик.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Long, List<HeatSource>> TICK_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long tickCacheTime = Long.MIN_VALUE;
+
     public static List<HeatSource> findNearbyHeatSources(Level level, BlockPos center) {
+        long now = level.getGameTime();
+        if (now != tickCacheTime) {
+            TICK_CACHE.clear();
+            tickCacheTime = now;
+        }
+        // Ключ в��лючает уровень: клиентский и серверный потоки не путают записи.
+        Long key = ((long) System.identityHashCode(level) << 32) ^ center.asLong();
+        List<HeatSource> cached = TICK_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
         List<HeatSource> sources = new ArrayList<>();
         // Мультиблок находится сразу по нескольким блокам (контроллер + парты) —
         // оставляем только один источник на конструкцию
@@ -213,35 +287,59 @@ public final class HeatSourceHelper {
         int rSq = r * r;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
+        net.minecraft.world.level.chunk.LevelChunk cachedChunk = null;
+        int cachedChunkX = Integer.MIN_VALUE;
+        int cachedChunkZ = Integer.MIN_VALUE;
+
         for (int dx = -r; dx <= r; dx++) {
             for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    // Сканируем шар, а не куб: экономит до 60% проверок блоков
-                    if (dx * dx + dy * dy + dz * dz > rSq) {
+                int dz = -r;
+                while (dz <= r) {
+                    int x = center.getX() + dx;
+                    int y = center.getY() + dy;
+                    int z = center.getZ() + dz;
+
+                    if (level.isOutsideBuildHeight(y)) {
+                        dz = r + 1;
                         continue;
                     }
-                    cursor.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                    if (claimed.contains(cursor)) {
-                        continue; // блок уже вошёл в кластер соседнего источника
+                    int chunkX = x >> 4;
+                    int chunkZ = z >> 4;
+                    if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                        cachedChunkX = chunkX;
+                        cachedChunkZ = chunkZ;
+                        // getChunkNow не загружает чанк: незагруженное считаем пустым.
+                        cachedChunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
                     }
-                    HeatSource source = resolveAt(level, cursor);
-                    if (source == null || !seen.add(source.pos())) {
+                    net.minecraft.world.level.chunk.LevelChunkSection section = cachedChunk == null
+                            ? null
+                            : cachedChunk.getSection(level.getSectionIndex(y));
+                    if (section == null || section.hasOnlyAir()) {
+                        // Прыжок в конец секции по Z: порядок обхода не меняется,
+                        // а пустые секции не перебираются поблочно.
+                        int sectionEndZ = ((z >> 4) << 4) + 15;
+                        dz = sectionEndZ - center.getZ() + 1;
                         continue;
                     }
-                    // Простые ванильные источники (лава, лёд, магма) часто лежат
-                    // огромными скоплениями: сотни одинаковых блоков = сотни
-                    // источников, и для каждого строится луч перекрытия. Склеиваем
-                    // соседние блоки с тем же описанием в ОДИН источник-кластер:
-                    // озеро греет как единое тело (расстояние — до ближайшей
-                    // кромки), а расчёт дешевеет в десятки раз.
-                    if (source.cells().size() == 1
-                            && HeatSourceRegistry.resolveState(level.getBlockState(cursor)) == source.def()) {
-                        source = expandCluster(level, source, claimed, center, rSq);
+
+                    if (dx * dx + dy * dy + dz * dz <= rSq) {
+                        cursor.set(x, y, z);
+                        if (!claimed.contains(cursor)) {
+                            HeatSource source = resolveAt(level, cursor);
+                            if (source != null && seen.add(source.pos())) {
+                                if (source.cells().size() == 1
+                                        && HeatSourceRegistry.resolveState(level.getBlockState(cursor)) == source.def()) {
+                                    source = expandCluster(level, source, claimed, center, rSq);
+                                }
+                                sources.add(source);
+                            }
+                        }
                     }
-                    sources.add(source);
+                    dz++;
                 }
             }
         }
+        TICK_CACHE.put(key, sources);
         return sources;
     }
 
@@ -305,7 +403,7 @@ public final class HeatSourceHelper {
                     .min(java.util.Comparator.comparingLong(BlockPos::asLong))
                     .orElse(seed.pos());
             result.add(new HeatSource(anchor, seed.def(), seed.power(), seed.sourceTemp(),
-                    cells, seed.efficiency(), seed.conductivityRamp()));
+                    cells, seed.efficiency(), seed.conductivityRamp(), null));
         }
         return result;
     }
@@ -356,7 +454,7 @@ public final class HeatSourceHelper {
             }
         }
         return new HeatSource(start, def, first.power(), first.sourceTemp(),
-                cells, first.efficiency(), first.conductivityRamp());
+                cells, first.efficiency(), first.conductivityRamp(), null);
     }
 
     /**
@@ -408,7 +506,7 @@ public final class HeatSourceHelper {
                         List<BlockPos> cells = MultiblockHeatHelper.structureCells(level, pos);
                         return new HeatSource(pos.immutable(), def, power,
                                 def.effectiveTemperature(heatSource.getSourceTemperature()),
-                                cells, 1.0f, ramp);
+                                cells, 1.0f, ramp, null);
                     }
                 }
                 return null;
@@ -457,7 +555,7 @@ public final class HeatSourceHelper {
             }
 
             if (power > 0.0f) {
-                return new HeatSource(pos.immutable(), def, power, temperature, List.of(pos), efficiency, ramp);
+                return new HeatSource(pos.immutable(), def, power, temperature, List.of(pos), efficiency, ramp, null);
             }
         }
         return null;
@@ -478,7 +576,7 @@ public final class HeatSourceHelper {
                 if (power > 0.0f) {
                     List<BlockPos> cells = MultiblockHeatHelper.structureCells(level, controllerPos);
                     return new HeatSource(controllerPos.immutable(), def, power,
-                            def.effectiveTemperature(heatSource.getSourceTemperature()), cells, 1.0f, ramp);
+                            def.effectiveTemperature(heatSource.getSourceTemperature()), cells, 1.0f, ramp, null);
                 }
             }
         }
@@ -984,7 +1082,7 @@ public final class HeatSourceHelper {
     }
 
     /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
-    public static final float CONTACT_FRACTION = 0.6f;
+    public static final float CONTACT_FRACTION = 0.2f;
     /** Приборы с корпусом отдают воздуху вчетверо меньше: их жар заключён внутри. */
     public static final float ACTIVE_CONTACT_FRACTION = 0.15f;
 
@@ -1031,6 +1129,12 @@ public final class HeatSourceHelper {
         Vec3 point = probePoint(pos);
         float best = 0.0f;
         for (HeatSource source : sources) {
+            // Точный отсев: верхняя граница не может побить текущий максимум.
+            float upper = source.magnitudeUpperBound(point);
+            float maxUpper = source.def().isCooling() ? 0.0f : upper;
+            if (maxUpper <= best) {
+                continue;
+            }
             best = Math.max(best, sourceTemperatureAt(point, source));
         }
         return best;

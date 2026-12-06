@@ -250,6 +250,9 @@ public final class BlockHeatStore extends SavedData {
             if (source.def().isCooling() == self.isCooling()) {
                 continue;
             }
+            if (source.magnitudeUpperBound(point) <= Math.abs(best)) {
+                continue; // точный отсев: не может побить текущий максимум
+            }
             float temp = HeatSourceHelper.sourceTemperatureAt(point, source);
             if (Math.abs(temp) > Math.abs(best)) {
                 best = temp;

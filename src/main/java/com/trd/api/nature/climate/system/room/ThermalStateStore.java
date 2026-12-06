@@ -219,6 +219,9 @@ public final class ThermalStateStore extends SavedData {
         long[] keys = states.keySet().toLongArray();
         for (long key : keys) {
             BlockPos pos = BlockPos.of(key);
+            if (!level.isLoaded(pos)) {
+                continue; // не грузим чанк ради одной записи
+            }
             BlockState blockState = level.getBlockState(pos);
             HeatSourceDef def = HeatSourceRegistry.resolveState(blockState);
 
@@ -300,6 +303,9 @@ public final class ThermalStateStore extends SavedData {
         long[] keys = states.keySet().toLongArray();
         for (long key : keys) {
             BlockPos pos = BlockPos.of(key);
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
             if (level.getBlockState(pos).getBlock() != Blocks.WATER) {
                 continue;
             }

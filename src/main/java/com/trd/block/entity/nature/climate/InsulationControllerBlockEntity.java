@@ -390,14 +390,34 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
         int maxZ = (int) Math.floor(interiorBox.maxZ);
 
         BlockPos.MutableBlockPos checkPos = new BlockPos.MutableBlockPos();
+        // Пустые секции чанка пропускаются целиком, а чанки не грузятся принудительно.
+        net.minecraft.world.level.chunk.LevelChunk cachedChunk = null;
+        int cachedChunkX = Integer.MIN_VALUE;
+        int cachedChunkZ = Integer.MIN_VALUE;
         for (int x = minX; x < maxX; x++) {
             for (int y = minY; y < maxY; y++) {
-                for (int z = minZ; z < maxZ; z++) {
+                int z = minZ;
+                while (z < maxZ) {
+                    int chunkX = x >> 4;
+                    int chunkZ = z >> 4;
+                    if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                        cachedChunkX = chunkX;
+                        cachedChunkZ = chunkZ;
+                        cachedChunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+                    }
+                    net.minecraft.world.level.chunk.LevelChunkSection section = cachedChunk == null
+                            ? null
+                            : cachedChunk.getSection(level.getSectionIndex(y));
+                    if (section == null || section.hasOnlyAir()) {
+                        z = (((z >> 4) << 4) + 15) + 1;
+                        continue;
+                    }
                     checkPos.set(x, y, z);
                     if (isThermalSource(level, checkPos)) {
                         cachedThermalSources.add(checkPos.immutable());
                         ThermalStateStore.activateIfPassive(level, checkPos);
                     }
+                    z++;
                 }
             }
         }
