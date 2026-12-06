@@ -194,9 +194,9 @@ public class ElectricThermometerBlock extends BaseEntityBlock implements SimpleW
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof ElectricThermometerBlockEntity thermometer) {
                 // Показание самого термометра
-                String reading = String.format(Locale.ROOT, "%.1f°C", thermometer.getDisplayedTemp());
+                String reading = formatShortTemp(thermometer.getDisplayedTemp()) + "°C";
                 player.displayClientMessage(
-                        Component.translatable("message.trd.thermometer.reading", reading), false);
+                        Component.translatable("message.trd.thermometer.block_temp", reading), false);
 
                 // Информация о комнате (если термометр в герметичном помещении)
                 com.trd.api.nature.climate.system.room.SealedRoom room = com.trd.api.nature.climate.system.room.SealedRoomManager.findRoomAt(level, pos);
@@ -228,6 +228,20 @@ public class ElectricThermometerBlock extends BaseEntityBlock implements SimpleW
             }
         }
         return InteractionResult.sidedSuccess(level.isClientSide());
+    }
+    /**
+     * Короткое показание для чата: целое число, максимум две цифры.
+     * Выше 99 °C пишется {@code >99}, ниже −99 °C — {@code <-99} (как на HUD).
+     */
+    private static String formatShortTemp(float temp) {
+        int value = Math.round(temp);
+        if (value > 99) {
+            return ">99";
+        }
+        if (value < -99) {
+            return "<-99";
+        }
+        return Integer.toString(value);
     }
 
     @Nullable

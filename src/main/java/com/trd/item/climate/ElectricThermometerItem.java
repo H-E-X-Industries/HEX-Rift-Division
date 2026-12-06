@@ -94,9 +94,19 @@ public class ElectricThermometerItem extends ModBatteryItem {
 
             var source = com.trd.api.nature.climate.system.calculation.HeatSourceHelper.resolveAt(level, pos);
 
+            // Фоновые источники (текучая лава) не поддаются замеру: это не самостоятельный
+            // источник, а продолжение блока-источника — замерять нужно именно его.
+            if (source != null && source.def().background()) {
+                source = null;
+            }
+
             if (source == null) {
                 // Обычный блок: температура САМОГО блока, а не воздуха над ним.
                 float blockTemp = com.trd.api.nature.climate.system.calculation.TemperatureCalculator.calculatePointTemp(level, pos);
+                // Heat-source influence with direct contact: the thermometer shows the
+                // temperature the block actually experiences, not just the raw ambient.
+                var nearby = com.trd.api.nature.climate.system.calculation.HeatSourceHelper.findNearbyHeatSources(level, pos);
+                blockTemp = Math.max(blockTemp, com.trd.api.nature.climate.system.calculation.HeatSourceHelper.sampleHottest(pos, nearby));
                 player.displayClientMessage(Component.translatable("chat.trd.thermometer.block_temp",
                                 Component.literal(String.format(locale, "%.1f", blockTemp))
                                         .withStyle(ChatFormatting.AQUA)),
@@ -117,10 +127,15 @@ public class ElectricThermometerItem extends ModBatteryItem {
                     boolean physical = state != null && state.physical();
 
                     // Запас не печатаем: он дублирует «мощность источника» ниже.
+                    boolean inRoom = com.trd.api.nature.climate.system.room.SealedRoomManager.findRoomAt(level, pos) != null;
+                    Component physicalLabel = !physical
+                            ? Component.translatable("chat.trd.thermometer.physical_no")
+                            : Component.translatable(inRoom
+                                    ? "chat.trd.thermometer.physical_room"
+                                    : "chat.trd.thermometer.physical_external");
                     player.displayClientMessage(Component.translatable(
                                     "chat.trd.thermometer.physical_state",
-                                    Component.literal(physical ? "ДА (в герметичной комнате)" : "НЕТ")
-                                            .withStyle(physical ? ChatFormatting.GREEN : ChatFormatting.GRAY)),
+                                    physicalLabel.copy().withStyle(physical ? ChatFormatting.GREEN : ChatFormatting.GRAY)),
                             false);
 
                     if (physical) {

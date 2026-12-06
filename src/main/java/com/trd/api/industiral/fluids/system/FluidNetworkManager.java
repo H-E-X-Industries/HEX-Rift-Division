@@ -16,6 +16,43 @@ import javax.annotation.Nullable;
 import java.util.Set;
 
 public class FluidNetworkManager extends SavedData {
+
+    /**
+     * Возвращает в сеть узлы, оставшиеся без неё (например, после слияния или
+     * разбиения сетей). Без этого труба не тикает, пока игрок не перезайдёт в мир.
+     * Узлы без блока-трубы удаляются из реестра, а не переподключаются.
+     */
+    private void selfHealNodes() {
+        java.util.List<BlockPos> stranded = null;
+        java.util.List<BlockPos> dead = null;
+        for (FluidNode node : allNodes.values()) {
+            FluidNetwork net = node.getNetwork();
+            if (net != null && networks.contains(net)) {
+                continue;
+            }
+            if (!level.isLoaded(node.getPos())) {
+                continue; // разберётся при загрузке чанка
+            }
+            if (level.getBlockEntity(node.getPos()) == null) {
+                if (dead == null) dead = new java.util.ArrayList<>();
+                dead.add(node.getPos());
+            } else {
+                if (stranded == null) stranded = new java.util.ArrayList<>();
+                stranded.add(node.getPos());
+            }
+        }
+        if (dead != null) {
+            for (BlockPos pos : dead) {
+                removeNode(pos);
+            }
+        }
+        if (stranded != null) {
+            for (BlockPos pos : stranded) {
+                reanchorNode(pos);
+            }
+            com.trd.main.MainRegistry.LOGGER.info("Fluid network self-heal: re-anchored {} stranded pipe(s).", stranded.size());
+        }
+    }
     private static final String DATA_NAME = "trd_fluid_networks";
 
     private final ServerLevel level;
@@ -104,6 +141,13 @@ public class FluidNetworkManager extends SavedData {
 
         // 2. Безопасно удаляем все пустые сети в одну строчку (без создания доп. списков)
         networks.removeIf(FluidNetwork::isEmpty);
+
+        // 3. Самолечение: узел, выпавший из всех сетей, иначе остаётся мёртвым
+        // до перезахода в мир. Возвращаем его в сеть сразу.
+        // Раз в секунду достаточно: проверка дешёвая, но не критична к тику.
+        if (level.getGameTime() % 20L == 0L) {
+            selfHealNodes();
+        }
     }
 
     // ==================== ЛОГИКА ДОБАВЛЕНИЯ УЗЛА ====================

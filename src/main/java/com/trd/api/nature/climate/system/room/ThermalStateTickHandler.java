@@ -26,8 +26,6 @@ public final class ThermalStateTickHandler {
             return;
         }
         ThermalStateStore store = ThermalStateStore.get(level);
-        // Покадровое таяние льда (шанс и кулдаун зависят от температуры комнаты)
-        store.tickMelting(level);
         // Процессы воды: заморозка ниже 0°C, кипение выше 100°C
         store.tickWaterPhysics(level);
         // Секундный шаг расхода/восстановления и превращения блоков
