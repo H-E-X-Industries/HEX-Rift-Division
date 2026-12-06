@@ -208,7 +208,7 @@ public final class HeatSourceHelper {
             float falloff = (float) (Math.pow(1.0 - factor, p) * (1.0 + p * factor));
             float bound = effectiveHeat() * falloff;
             if (distance <= 1.5 && effectiveHeat() > 0.0f) {
-                float contactFraction = def.isPassive() ? CONTACT_FRACTION : ACTIVE_CONTACT_FRACTION;
+                float contactFraction = contactFraction(def);
                 bound = Math.max(bound, Math.abs(sourceTemp) * contactFraction);
             }
             return bound;
@@ -233,6 +233,16 @@ public final class HeatSourceHelper {
             }
             return best;
         }
+    }
+
+    /** Доля температуры источника, попадающая в воздух вплотную к нему. */
+    private static float contactFraction(HeatSourceDef def) {
+        if (!def.isPassive()) {
+            return ACTIVE_CONTACT_FRACTION;
+        }
+        String id = def.id();
+        boolean openFlame = id.endsWith(":fire") || id.endsWith(":soul_fire");
+        return openFlame ? FLAME_CONTACT_FRACTION : CONTACT_FRACTION;
     }
 
     private HeatSourceHelper() {
@@ -1082,7 +1092,9 @@ public final class HeatSourceHelper {
     }
 
     /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
-    public static final float CONTACT_FRACTION = 0.2f;
+    public static final float CONTACT_FRACTION = 0.5f;
+    /** Открытый огонь отдаёт воздуху втрое меньше: иначе он поджигает всё вокруг. */
+    public static final float FLAME_CONTACT_FRACTION = 0.2f;
     /** Приборы с корпусом отдают воздуху вчетверо меньше: их жар заключён внутри. */
     public static final float ACTIVE_CONTACT_FRACTION = 0.15f;
 
@@ -1111,7 +1123,7 @@ public final class HeatSourceHelper {
         // Вплотную к источнику воздушный зазор тонкий: блок получает долю
         // температуры самого источника, а не ослабленное излучение.
         if (distance <= 1.5 && source.effectiveHeat() > 0.0f) {
-            float contactFraction = source.def().isPassive() ? CONTACT_FRACTION : ACTIVE_CONTACT_FRACTION;
+            float contactFraction = contactFraction(source.def());
             magnitude = Math.max(magnitude, Math.abs(source.sourceTemp()) * contactFraction);
         }
         if (magnitude <= 0.0f) {
