@@ -35,6 +35,10 @@ public class SwitchBlockEntity extends BlockEntity implements IEnergyConnector {
         super.onLoad();
         if (this.level != null && !this.level.isClientSide) {
             this.prevSignal = this.level.hasNeighborSignal(this.getBlockPos());
+            this.level.invalidateCapabilities(this.getBlockPos());
+            if (isPowered()) {
+                EnergyNetworkManager.get((ServerLevel) this.level).refreshNode(this.getBlockPos());
+            }
         }
     }
 
@@ -70,6 +74,7 @@ public class SwitchBlockEntity extends BlockEntity implements IEnergyConnector {
     public void setRemoved() {
         super.setRemoved();
         if (this.level != null && !this.level.isClientSide) {
+            this.level.invalidateCapabilities(this.getBlockPos());
             EnergyNetworkManager.get((ServerLevel) this.level).removeNode(this.getBlockPos());
         }
     }

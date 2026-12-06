@@ -1,0 +1,24 @@
+{
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/floodlight_particle"
+  },
+  "children": {
+    "housing": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/floodlight_drum.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout"
+    },
+    "lens": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/floodlight_drum_lens.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout"
+    }
+  }
+}

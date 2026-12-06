@@ -1,0 +1,49 @@
+{
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/led_lamp_lit"
+  },
+  "children": {
+    "core": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/led_lamp_core.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/led_lamp_lit"
+      }
+    },
+    "dome": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/led_lamp_dome.obj",
+      "mtl_override": "trd:models/block/led_lamp_lit.mtl",
+      "flip_v": true,
+      "automatic_culling": false,
+      "shade_quads": false,
+      "emissive_ambient": true,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/led_lamp_lit"
+      }
+    }
+  },
+  "item_render_order": [
+    "core",
+    "dome"
+  ],
+  "transform": {
+    "translation": [
+      0.0,
+      -0.118,
+      0.0
+    ],
+    "rotation": [
+      0,
+      0,
+      0
+    ],
+    "scale": 1.0
+  }
+}

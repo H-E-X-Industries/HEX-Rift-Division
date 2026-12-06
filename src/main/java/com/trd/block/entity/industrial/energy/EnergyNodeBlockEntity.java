@@ -78,9 +78,10 @@ public abstract class EnergyNodeBlockEntity extends BlockEntity implements IEner
 
     @Override
     public long extractEnergy(long maxExtract, boolean simulate) {
-        if (!canExtract()) return 0;
+        if (maxExtract <= 0 || !canExtract()) return 0;
         long energyExtracted = Math.min(this.energy, Math.min(getProvideSpeed(), maxExtract));
-        if (!simulate && energyExtracted > 0) {
+        if (energyExtracted <= 0) return 0;
+        if (!simulate) {
             setEnergyStored(this.energy - energyExtracted);
         }
         return energyExtracted;
@@ -93,9 +94,10 @@ public abstract class EnergyNodeBlockEntity extends BlockEntity implements IEner
 
     @Override
     public long receiveEnergy(long maxReceive, boolean simulate) {
-        if (!canReceive()) return 0;
+        if (maxReceive <= 0 || !canReceive()) return 0;
         long energyReceived = Math.min(this.capacity - this.energy, Math.min(getReceiveSpeed(), maxReceive));
-        if (!simulate && energyReceived > 0) {
+        if (energyReceived <= 0) return 0;
+        if (!simulate) {
             setEnergyStored(this.energy + energyReceived);
         }
         return energyReceived;
@@ -112,7 +114,7 @@ public abstract class EnergyNodeBlockEntity extends BlockEntity implements IEner
     public void onLoad() {
         super.onLoad();
         if (level != null && !level.isClientSide) {
-            EnergyNetworkManager.get((ServerLevel) level).addNode(worldPosition);
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(worldPosition);
         }
     }
 
@@ -120,6 +122,7 @@ public abstract class EnergyNodeBlockEntity extends BlockEntity implements IEner
     public void setRemoved() {
         super.setRemoved();
         if (level != null && !level.isClientSide) {
+            level.invalidateCapabilities(worldPosition);
             EnergyNetworkManager.get((ServerLevel) level).removeNode(worldPosition);
         }
     }
@@ -188,11 +191,17 @@ public abstract class EnergyNodeBlockEntity extends BlockEntity implements IEner
         return ClientboundBlockEntityDataPacket.create(this);
     }
 
-    public void onDataPacket(net.minecraft.network.Connection net, ClientboundBlockEntityDataPacket pkt) {
+    @Override
+    public void onDataPacket(net.minecraft.network.Connection net, ClientboundBlockEntityDataPacket pkt, net.minecraft.core.HolderLookup.Provider lookupProvider) {
         CompoundTag tag = pkt.getTag();
         if (tag != null) {
-            loadAdditional(tag, this.level == null ? null : this.level.registryAccess());
+            loadAdditional(tag, lookupProvider);
         }
+    }
+
+    @Override
+    public void handleUpdateTag(CompoundTag tag, net.minecraft.core.HolderLookup.Provider lookupProvider) {
+        loadAdditional(tag, lookupProvider);
     }
 
     protected void syncToClient() {

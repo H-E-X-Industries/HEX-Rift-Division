@@ -145,6 +145,21 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.CHEMICAL_PLANT_HEATER_BE.get(),
                 (be, side) -> be.getEnergyReceiver(side)
         );
+        event.registerBlockEntity(
+                ENERGY_RECEIVER,
+                com.trd.block.entity.ModBlockEntities.SOCKET_BE.get(),
+                (be, side) -> be.getEnergyReceiver(side)
+        );
+        event.registerBlockEntity(
+                ENERGY_RECEIVER,
+                com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
+                (be, side) -> be.getEnergyReceiver(side)
+        );
+        event.registerBlockEntity(
+                ENERGY_RECEIVER,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
+                (be, side) -> be.getEnergyReceiver(side)
+        );
 
         // IEnergyConnector
         event.registerBlockEntity(
@@ -254,6 +269,21 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.CHEMICAL_PLANT_HEATER_BE.get(),
                 (be, side) -> be.getEnergyConnector(side)
         );
+        event.registerBlockEntity(
+                ENERGY_CONNECTOR,
+                com.trd.block.entity.ModBlockEntities.SOCKET_BE.get(),
+                (be, side) -> be.getEnergyConnector(side)
+        );
+        event.registerBlockEntity(
+                ENERGY_CONNECTOR,
+                com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
+                (be, side) -> be.getEnergyConnector(side)
+        );
+        event.registerBlockEntity(
+                ENERGY_CONNECTOR,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
+                (be, side) -> be.getEnergyConnector(side)
+        );
 
         // Forge Energy Block Capability
         event.registerBlockEntity(
@@ -265,6 +295,21 @@ public class ModCapabilities {
                 net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
                 com.trd.block.entity.ModBlockEntities.CONVERTER_BE.get(),
                 (be, side) -> be.getFeCapabilityProvider().getCapability(side)
+        );
+        event.registerBlockEntity(
+                net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
+                com.trd.block.entity.ModBlockEntities.SOCKET_BE.get(),
+                (be, side) -> be.getEnergyStorage(side)
+        );
+        event.registerBlockEntity(
+                net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
+                com.trd.block.entity.ModBlockEntities.FLOODLIGHT_BE.get(),
+                (be, side) -> be.getEnergyStorage(side)
+        );
+        event.registerBlockEntity(
+                net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK,
+                com.trd.block.entity.ModBlockEntities.LINEAR_FIXTURE_BE.get(),
+                (be, side) -> be.getEnergyStorage(side)
         );
 
         // Forge Item Handler Block Capability

@@ -209,7 +209,7 @@ public class ConnectorBlockEntity extends BlockEntity implements IEnergyConnecto
         if (level != null && !level.isClientSide) {
             com.trd.api.industiral.energy.EnergyNetworkManager manager = com.trd.api.industiral.energy.EnergyNetworkManager.get(
                     (net.minecraft.server.level.ServerLevel) level);
-            manager.addNode(worldPosition);
+            manager.refreshNode(worldPosition);
             manager.mergeP2PConnections(worldPosition, this.connections);
         }
     }
@@ -218,6 +218,7 @@ public class ConnectorBlockEntity extends BlockEntity implements IEnergyConnecto
     public void setRemoved() {
         super.setRemoved();
         if (level != null && !level.isClientSide) {
+            level.invalidateCapabilities(worldPosition);
             com.trd.api.industiral.energy.EnergyNetworkManager.get(
                     (net.minecraft.server.level.ServerLevel) level).removeNode(worldPosition);
         }

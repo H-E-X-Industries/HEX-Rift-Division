@@ -66,16 +66,18 @@ public class ElectricFurnaceBlock extends BaseEntityBlock {
     @Override
     public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
-        if (!level.isClientSide) {
-            EnergyNetworkManager.get((ServerLevel) level).addNode(pos);
+        if (!level.isClientSide && state.getBlock() != oldState.getBlock()) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
         }
     }
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!level.isClientSide && state.getBlock() != newState.getBlock()) {
-            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
-            // === ДРОП СОДЕРЖИМОГО ===
+        boolean blockChanged = state.getBlock() != newState.getBlock();
+        if (!level.isClientSide && blockChanged) {
+            // Drop contents before removing BlockEntity
             if (level.getBlockEntity(pos) instanceof ElectricFurnaceBlockEntity be) {
                 for (int i = 0; i < be.getItemHandler().getSlots(); i++) {
                     ItemStack stack = be.getItemHandler().getStackInSlot(i);
@@ -86,6 +88,11 @@ public class ElectricFurnaceBlock extends BaseEntityBlock {
             }
         }
         super.onRemove(state, level, pos, newState, isMoving);
+        if (!level.isClientSide && blockChanged) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
     @Nullable

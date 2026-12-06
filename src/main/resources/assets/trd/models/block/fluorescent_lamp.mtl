@@ -1,0 +1,5 @@
+# TRD Fluorescent Spiral Bulb Material Library (Standard Shaded)
+newmtl bulb_mat
+Ka 0.0 0.0 0.0
+Kd 1.0 1.0 1.0
+map_Kd #bulb_tex

@@ -39,6 +39,10 @@ public class MultiblockPartEntity extends BlockEntity implements IMultiblockPart
         setChanged();
         if (level != null && !level.isClientSide) {
             level.invalidateCapabilities(worldPosition);
+            if (role == PartRole.ENERGY_CONNECTOR || role == PartRole.UNIVERSAL_CONNECTOR) {
+                com.trd.api.industiral.energy.EnergyNetworkManager.get((ServerLevel) level).refreshNode(worldPosition);
+                level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
+            }
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
     }
@@ -57,9 +61,9 @@ public class MultiblockPartEntity extends BlockEntity implements IMultiblockPart
             this.level.invalidateCapabilities(this.worldPosition);
             com.trd.api.industiral.energy.EnergyNetworkManager energyManager = com.trd.api.industiral.energy.EnergyNetworkManager.get((ServerLevel) this.level);
             
-            if (!wasEnergy && isEnergy) {
-                energyManager.ensureNodeConnected(this.getBlockPos());
-            } else if (wasEnergy && !isEnergy) {
+            if (isEnergy) {
+                energyManager.refreshNode(this.getBlockPos());
+            } else if (wasEnergy) {
                 energyManager.removeNode(this.getBlockPos());
             }
 
@@ -69,6 +73,7 @@ public class MultiblockPartEntity extends BlockEntity implements IMultiblockPart
                 com.trd.api.industiral.rotation.KineticNetworkManager.get((ServerLevel) this.level).updateNetworkAfterRemove(this.getBlockPos());
             }
 
+            level.updateNeighborsAt(worldPosition, getBlockState().getBlock());
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 2);
         }
     }
@@ -94,7 +99,18 @@ public class MultiblockPartEntity extends BlockEntity implements IMultiblockPart
         if (this.level != null && !this.level.isClientSide) {
             if (role == PartRole.ENERGY_CONNECTOR || role == PartRole.UNIVERSAL_CONNECTOR) {
                 com.trd.api.industiral.energy.EnergyNetworkManager energyManager = com.trd.api.industiral.energy.EnergyNetworkManager.get((net.minecraft.server.level.ServerLevel) this.level);
-                energyManager.ensureNodeConnected(this.getBlockPos());
+                energyManager.refreshNode(this.getBlockPos());
+            }
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        super.setRemoved();
+        if (this.level != null && !this.level.isClientSide) {
+            this.level.invalidateCapabilities(this.getBlockPos());
+            if (role == PartRole.ENERGY_CONNECTOR || role == PartRole.UNIVERSAL_CONNECTOR) {
+                com.trd.api.industiral.energy.EnergyNetworkManager.get((ServerLevel) this.level).removeNode(this.getBlockPos());
             }
         }
     }

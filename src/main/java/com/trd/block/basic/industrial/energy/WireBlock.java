@@ -7,6 +7,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
@@ -23,6 +24,10 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.slf4j.Logger;
 import com.trd.api.industiral.energy.EnergyNetworkManager;
 import com.trd.api.industiral.energy.IEnergyConnector;
+import com.trd.block.basic.industrial.lighting.ElectricLampBlock;
+import com.trd.block.basic.industrial.lighting.EmptySocketBlock;
+import com.trd.block.basic.industrial.lighting.FloodlightBlock;
+import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.block.entity.industrial.energy.WireBlockEntity;
 import com.trd.api.capabilities.ModCapabilities;
 
@@ -70,7 +75,6 @@ public class WireBlock extends BaseEntityBlock {
     @Override
     public VoxelShape getShape(BlockState pState, BlockGetter pLevel, BlockPos pPos, CollisionContext pContext) {
         VoxelShape shape = CORE_SHAPE;
-        // Мы используем PROPERTIES_MAP, который добавили выше
         for (Direction dir : Direction.values()) {
             if (pState.getValue(PROPERTIES_MAP.get(dir))) {
                 shape = Shapes.or(shape, ARM_SHAPES.get(dir));
@@ -81,32 +85,85 @@ public class WireBlock extends BaseEntityBlock {
 
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
-        // [🔥 БЫЛО: this.getConnectionState(context.getLevel(),
-        // context.getClickedPos())]
-        return this.getConnectionState(context.getLevel(), context.getClickedPos()); // [ОСТАВЬ КАК ЕСТЬ, мы меняем
-                                                                                     // getConnectionState]
+        return this.getConnectionState(context.getLevel(), context.getClickedPos());
     }
 
     @Override
     public BlockState updateShape(BlockState state, Direction facing, BlockState facingState,
             LevelAccessor level, BlockPos pos, BlockPos facingPos) {
         BooleanProperty property = getProperty(facing);
+        if (level instanceof Level realLevel) {
+            realLevel.invalidateCapabilities(facingPos);
+        }
         boolean canConnect = canVisuallyConnectTo(level, facingPos, facing.getOpposite(), facingState);
 
-        // [🔥 УМНАЯ РЕАКЦИЯ НА СОСЕДЕЙ]
-        // Если визуально мы соединились (например, рядом только что поставили
-        // генератор),
-        // заставляем сеть немедленно проверить этот новый блок!
-        if (!level.isClientSide() && !state.getValue(property) && canConnect) {
-            EnergyNetworkManager.get((ServerLevel) level).addNode(facingPos);
-            EnergyNetworkManager.get((ServerLevel) level).addNode(pos);
+        if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            if (canConnect) {
+                manager.refreshNode(facingPos);
+                manager.refreshNode(pos);
+            } else if (state.getValue(property)) {
+                manager.refreshNode(facingPos);
+                manager.refreshNode(pos);
+            }
         }
 
         return state.setValue(property, canConnect);
     }
 
+    @Override
+    protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
+        super.onPlace(state, level, pos, oldState, isMoving);
+        if (!level.isClientSide() && !oldState.is(state.getBlock()) && level instanceof ServerLevel serverLevel) {
+            level.invalidateCapabilities(pos);
+            BlockState updated = getConnectionState(level, pos);
+            if (!updated.equals(state)) {
+                level.setBlock(pos, updated, Block.UPDATE_ALL);
+            }
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            manager.refreshNode(pos);
+            for (Direction dir : Direction.values()) {
+                BlockPos neighborPos = pos.relative(dir);
+                if (canVisuallyConnectTo(level, neighborPos, dir.getOpposite(), level.getBlockState(neighborPos))) {
+                    manager.refreshNode(neighborPos);
+                }
+            }
+        }
+    }
+
+    @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
+        if (!state.is(newState.getBlock())) {
+            super.onRemove(state, level, pos, newState, isMoving);
+            if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+                level.invalidateCapabilities(pos);
+                EnergyNetworkManager.get(serverLevel).removeNode(pos);
+                level.updateNeighborsAt(pos, this);
+            }
+            return;
+        }
+        super.onRemove(state, level, pos, newState, isMoving);
+    }
+
+    @Override
+    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock, BlockPos fromPos, boolean isMoving) {
+        super.neighborChanged(state, level, pos, neighborBlock, fromPos, isMoving);
+        if (!level.isClientSide() && level instanceof ServerLevel serverLevel) {
+            level.invalidateCapabilities(pos);
+            level.invalidateCapabilities(fromPos);
+
+            BlockState updated = getConnectionState(level, pos);
+            if (!updated.equals(state)) {
+                level.setBlock(pos, updated, Block.UPDATE_ALL);
+            }
+
+            EnergyNetworkManager manager = EnergyNetworkManager.get(serverLevel);
+            manager.refreshNode(fromPos);
+            manager.refreshNode(pos);
+        }
+    }
+
     private BlockState getConnectionState(LevelAccessor level, BlockPos pos) {
-        // [🔥 ИЗМЕНЕНО: Мы также получаем и передаем BlockState соседа]
         return this.defaultBlockState()
                 .setValue(DOWN,
                         canVisuallyConnectTo(level, pos.relative(Direction.DOWN), Direction.UP,
@@ -153,9 +210,30 @@ public class WireBlock extends BaseEntityBlock {
             return sideFromNeighbor == facing.getOpposite();
         }
 
-        // 4.
+        // 4. Light fixtures and sockets (string-light effect): wire connects strictly to the base mount face
+        if (block instanceof EmptySocketBlock || block instanceof ElectricLampBlock) {
+            Direction facing = neighborState.getValue(EmptySocketBlock.FACING);
+            return sideFromNeighbor == facing.getOpposite();
+        }
+
+        // 5. Floodlight: wire connects strictly to the stationary mounting base face
+        if (block instanceof FloodlightBlock) {
+            Direction mountFace = neighborState.getValue(FloodlightBlock.MOUNT_FACE);
+            return sideFromNeighbor == mountFace.getOpposite();
+        }
+
+        // 5.5 Linear T8 tube fixtures: connect to flush mounting backplate or outer end-cap face of either half
+        if (block instanceof LinearFixtureBlock) {
+            Direction mountFace = neighborState.getValue(LinearFixtureBlock.MOUNT_FACE);
+            Direction extDir = neighborState.getValue(LinearFixtureBlock.EXTEND_DIR);
+            boolean isMain = neighborState.getValue(LinearFixtureBlock.PART) == LinearFixtureBlock.FixturePart.MAIN;
+            Direction outerEnd = isMain ? extDir.getOpposite() : extDir;
+            return sideFromNeighbor == mountFace.getOpposite() || sideFromNeighbor == outerEnd;
+        }
+
+        // 6. Generic energy receivers and block entities
         BlockEntity be = world.getBlockEntity(neighborPos);
-        if (be == null) {
+        if (be == null || be.isRemoved()) {
             return false;
         }
 

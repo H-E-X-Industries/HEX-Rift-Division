@@ -165,17 +165,17 @@ public class StatorBlock extends BaseEntityBlock implements IMultiblockControlle
     public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
         if (!level.isClientSide && state.getBlock() != oldState.getBlock()) {
-            EnergyNetworkManager.get((ServerLevel) level).addNode(pos);
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).refreshNode(pos);
             KineticNetworkManager.get((ServerLevel) level).updateNetworkAfterPlace(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
         }
     }
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!level.isClientSide && state.getBlock() != newState.getBlock()) {
-            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
-            KineticNetworkManager.get((ServerLevel) level).updateNetworkAfterRemove(pos);
-
+        boolean blockChanged = state.getBlock() != newState.getBlock();
+        if (!level.isClientSide && blockChanged) {
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof StatorBlockEntity stator) {
                 IItemHandler handler = stator.getCoilsInventory();
@@ -190,11 +190,14 @@ public class StatorBlock extends BaseEntityBlock implements IMultiblockControlle
             Direction facing = state.getValue(FACING);
             Direction.Axis axis = state.getValue(AXIS);
             getStructureHelper().destroyStructureStator(level, pos, facing, axis);
-
-            super.onRemove(state, level, pos, newState, isMoving);
-            return;
         }
         super.onRemove(state, level, pos, newState, isMoving);
+        if (!level.isClientSide && blockChanged) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
+            KineticNetworkManager.get((ServerLevel) level).updateNetworkAfterRemove(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
     public static Vec3 getHoleCenter(BlockPos pos, Direction facing, Direction.Axis axis) {

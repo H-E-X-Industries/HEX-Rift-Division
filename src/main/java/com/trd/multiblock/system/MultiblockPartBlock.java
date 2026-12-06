@@ -133,14 +133,12 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!state.is(newState.getBlock()) && !level.isClientSide) {
+        boolean blockChanged = !state.is(newState.getBlock());
+        PartRole removedRole = null;
+        if (blockChanged && !level.isClientSide) {
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof IMultiblockPart part) {
-                if (part.getPartRole() == PartRole.KINETIC_PORT) {
-                    com.trd.api.industiral.rotation.KineticNetworkManager.get((net.minecraft.server.level.ServerLevel) level).updateNetworkAfterRemove(pos);
-                } else if (part.getPartRole() == PartRole.ENERGY_CONNECTOR || part.getPartRole() == PartRole.UNIVERSAL_CONNECTOR) {
-                    com.trd.api.industiral.energy.EnergyNetworkManager.get((net.minecraft.server.level.ServerLevel) level).removeNode(pos);
-                }
+                removedRole = part.getPartRole();
             }
             if (!MultiblockStructureHelper.isDestroying()) {
                 if (be instanceof IMultiblockPart part && part.getControllerPos() != null) {
@@ -169,6 +167,15 @@ public class MultiblockPartBlock extends BaseEntityBlock implements net.minecraf
             }
         }
         super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged && !level.isClientSide) {
+            level.invalidateCapabilities(pos);
+            if (removedRole == PartRole.KINETIC_PORT) {
+                com.trd.api.industiral.rotation.KineticNetworkManager.get((net.minecraft.server.level.ServerLevel) level).updateNetworkAfterRemove(pos);
+            } else if (removedRole == PartRole.ENERGY_CONNECTOR || removedRole == PartRole.UNIVERSAL_CONNECTOR) {
+                com.trd.api.industiral.energy.EnergyNetworkManager.get((net.minecraft.server.level.ServerLevel) level).removeNode(pos);
+            }
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
 

@@ -14,10 +14,11 @@ public class ForgeWrapper implements IEnergyStorage {
 
     @Override
     public int receiveEnergy(int maxReceive, boolean simulate) {
+        if (maxReceive <= 0) return 0;
         // Просто заливаем в буфер тайла
-        long space = tile.getMaxEnergyStored() - tile.getEnergyStored();
+        long space = Math.max(0L, tile.getMaxEnergyStored() - tile.getEnergyStored());
         long amount = Math.min(maxReceive, space);
-        if (!simulate) {
+        if (!simulate && amount > 0) {
             tile.setEnergyStored(tile.getEnergyStored() + amount);
         }
         return (int) Math.min(amount, Integer.MAX_VALUE);
@@ -25,9 +26,10 @@ public class ForgeWrapper implements IEnergyStorage {
 
     @Override
     public int extractEnergy(int maxExtract, boolean simulate) {
+        if (maxExtract <= 0) return 0;
         // Просто забираем из буфера тайла
-        long amount = Math.min(maxExtract, tile.getEnergyStored());
-        if (!simulate) {
+        long amount = Math.min(maxExtract, Math.max(0L, tile.getEnergyStored()));
+        if (!simulate && amount > 0) {
             tile.setEnergyStored(tile.getEnergyStored() - amount);
         }
         return (int) Math.min(amount, Integer.MAX_VALUE);

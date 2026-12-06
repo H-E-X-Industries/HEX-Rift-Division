@@ -13,6 +13,7 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.entries.LootItem;
 import net.minecraft.world.level.storage.loot.functions.ApplyBonusCount;
 import net.minecraft.world.level.storage.loot.functions.SetItemCountFunction;
@@ -85,6 +86,17 @@ public class ModBlockLootTableProvider extends net.minecraft.data.loot.BlockLoot
         registerOreWithMultipleDrops(ModBlocks.DOLOMITE, ModItems.DOLOMITE_CHUNK, fortune);
         registerOreWithMultipleDrops(ModBlocks.SULFUR_CLUSTER, ModItems.SULFUR, fortune);
 
+        // --- ПІДСИСТЕМА ОСВІТЛЕННЯ ---
+        // Світильники мають динамічний дроп (патрон + лампа з актуальним LampComponent) через getDrops()
+        this.add(ModBlocks.CARBON_LAMP.get(), LootTable.lootTable());
+        this.add(ModBlocks.TUNGSTEN_LAMP.get(), LootTable.lootTable());
+        this.add(ModBlocks.FLUORESCENT_LAMP.get(), LootTable.lootTable());
+        this.add(ModBlocks.LED_LAMP.get(), LootTable.lootTable());
+        exceptions.add(ModBlocks.CARBON_LAMP.get());
+        exceptions.add(ModBlocks.TUNGSTEN_LAMP.get());
+        exceptions.add(ModBlocks.FLUORESCENT_LAMP.get());
+        exceptions.add(ModBlocks.LED_LAMP.get());
+
         // Нефтеносные блоки и породы: при разрушении игроком ничего не дропают (нужна буровая вышка или отбор проб)
         this.add(ModBlocks.POROUS_OIL_STONE.get(), noDrop());
         this.add(ModBlocks.DEEPSLATE_OIL_SHALE.get(), noDrop());
@@ -110,7 +122,6 @@ public class ModBlockLootTableProvider extends net.minecraft.data.loot.BlockLoot
                                 .apply(ApplyBonusCount.addOreBonusCount(fortune)))));
         exceptions.add(ModBlocks.WASTE_LOG.get());
         */
-
 
         // --- ДЕФОЛТ ДЛЯ ВСЕХ ОСТАЛЬНЫХ БЛОКОВ ---
         for (DeferredHolder<Block, ? extends Block> entry : ModBlocks.BLOCKS.getEntries()) {

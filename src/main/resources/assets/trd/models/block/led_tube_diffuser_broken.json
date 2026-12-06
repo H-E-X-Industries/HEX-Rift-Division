@@ -1,0 +1,12 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/led_tube_diffuser.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "tube_tex": "trd:block/led_tube_broken",
+    "particle": "trd:block/led_tube_broken"
+  }
+}

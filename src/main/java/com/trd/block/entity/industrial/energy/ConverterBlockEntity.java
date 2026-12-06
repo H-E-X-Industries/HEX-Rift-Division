@@ -36,6 +36,11 @@ public class ConverterBlockEntity extends EnergyNodeBlockEntity {
     public void cycleMode() {
         mode = (mode + 1) % 3;
         setChanged();
+        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).refreshNode(worldPosition);
+            serverLevel.updateNeighborsAt(worldPosition, getBlockState().getBlock());
+            syncToClient();
+        }
     }
 
     public String getModeName() {

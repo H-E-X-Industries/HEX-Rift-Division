@@ -44,8 +44,9 @@ public class WireBlockEntity extends BlockEntity implements IEnergyConnector {
     @Override
     public void setRemoved() {
         super.setRemoved();
-        // [ВАЖНО!] Сообщаем сети, что мы удалены
+        // [ВАЖНО!] Сообщаем сети и инвалидируем капабилити, что мы удалены
         if (this.level != null && !this.level.isClientSide) {
+            this.level.invalidateCapabilities(this.getBlockPos());
             EnergyNetworkManager.get((ServerLevel) this.level).removeNode(this.getBlockPos());
         }
     }
@@ -64,12 +65,9 @@ public class WireBlockEntity extends BlockEntity implements IEnergyConnector {
     @Override
     public void onLoad() {
         super.onLoad();
-        // Добавляемся в сеть только когда BlockEntity полностью готов
+        // Добавляемся/переподключаемся в сеть когда BlockEntity полностью готов
         if (this.level != null && !this.level.isClientSide) {
-            EnergyNetworkManager manager = EnergyNetworkManager.get((ServerLevel) this.level);
-            if (!manager.hasNode(this.getBlockPos())) {
-                manager.addNode(this.getBlockPos());
-            }
+            EnergyNetworkManager.get((ServerLevel) this.level).refreshNode(this.getBlockPos());
         }
     }
 }

@@ -1,0 +1,12 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/fluorescent_tube_caps.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "tube_tex": "trd:block/fluorescent_tube",
+    "particle": "trd:block/fluorescent_tube"
+  }
+}

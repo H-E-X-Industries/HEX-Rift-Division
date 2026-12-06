@@ -26,6 +26,7 @@ public class EnergyNetworkManager extends SavedData {
     private final ServerLevel level;
     private final Long2ObjectMap<EnergyNode> allNodes = new Long2ObjectOpenHashMap<>();
     private final Set<EnergyNetwork> networks = Sets.newHashSet();
+    private final Set<Long> removingPositions = new HashSet<>();
 
     public EnergyNetworkManager(ServerLevel level, CompoundTag nbt) {
         this(level);
@@ -148,11 +149,13 @@ public class EnergyNetworkManager extends SavedData {
      */
     private void addNode(BlockPos pos, @Nullable EnergyNetwork networkToAvoid) {
         Queue<AddNodeRequest> pendingNodes = new LinkedList<>();
+        Set<Long> visited = new HashSet<>();
         pendingNodes.add(new AddNodeRequest(pos, networkToAvoid));
+        visited.add(pos.asLong());
 
         while (!pendingNodes.isEmpty()) {
             AddNodeRequest request = pendingNodes.poll();
-            addNodeInternal(request.pos, request.networkToAvoid, pendingNodes);
+            addNodeInternal(request.pos, request.networkToAvoid, pendingNodes, visited);
         }
     }
 
@@ -165,52 +168,85 @@ public class EnergyNetworkManager extends SavedData {
      * Найденных "потерянных" соседей складывает в pendingNodes вместо рекурсии.
      */
     private void addNodeInternal(BlockPos pos, @Nullable EnergyNetwork networkToAvoid,
-                                 Queue<AddNodeRequest> pendingNodes) {
+                                 Queue<AddNodeRequest> pendingNodes, Set<Long> visited) {
         long posLong = pos.asLong();
 
-        // 1. Защита от дубликатов и проверка существования
-        if (allNodes.containsKey(posLong)) {
-            EnergyNode existingNode = allNodes.get(posLong);
-            if (existingNode != null && existingNode.getNetwork() != null) {
+        if (removingPositions.contains(posLong)) {
+            return;
+        }
+
+        // 1. Check existing node integrity; even if already in a valid network, merge any adjacent connectable networks
+        EnergyNode existingNode = allNodes.get(posLong);
+        if (existingNode != null) {
+            EnergyNetwork existingNet = existingNode.getNetwork();
+            boolean healthy = existingNet != null
+                    && existingNet != networkToAvoid
+                    && networks.contains(existingNet)
+                    && existingNet.containsNode(existingNode)
+                    && existingNode.isValid(level);
+
+            if (healthy) {
+                mergeAdjacentIntoExisting(pos, existingNet, networkToAvoid, pendingNodes, visited);
                 return;
+            } else {
+                // Evict stale/zombie node cleanly before recreating
+                if (existingNet != null) {
+                    existingNet.removeNode(existingNode);
+                }
+                existingNode.setNetwork(null);
+                allNodes.remove(posLong);
             }
         }
 
-        // 2. Создаем и проверяем валидность
+        // 2. Create and validate new node
         EnergyNode newNode = new EnergyNode(pos);
         if (!newNode.isValid(level)) {
             allNodes.remove(posLong);
             return;
         }
 
-        // 3. Сохраняем узел
+        // 3. Store node
         allNodes.put(posLong, newNode);
 
-        // 4. Ищем соседей (с функцией АВТО-ПОЧИНКИ)
+        // 4. Find connectable neighbors (with iterative auto-repair)
         Set<EnergyNetwork> adjacentNetworks = new HashSet<>();
         for (Direction dir : Direction.values()) {
             BlockPos neighborPos = pos.relative(dir);
             long neighborLong = neighborPos.asLong();
 
+            if (removingPositions.contains(neighborLong)) {
+                continue;
+            }
             if (!canConnectElectrically(pos, neighborPos, dir)) {
                 continue;
             }
 
             EnergyNode neighbor = allNodes.get(neighborLong);
+            if (neighbor != null && (neighbor.getNetwork() == null
+                    || !networks.contains(neighbor.getNetwork())
+                    || !neighbor.getNetwork().containsNode(neighbor))) {
+                allNodes.remove(neighborLong);
+                neighbor.setNetwork(null);
+                neighbor = null;
+            }
 
-            // [АВТО-ПОЧИНКА] — итеративная, без рекурсии
+            // Iterative auto-repair for missing adjacent energy blocks
             if (neighbor == null && level.isLoaded(neighborPos)) {
-                boolean isEnergyBlock = level.getCapability(ModCapabilities.ENERGY_PROVIDER, neighborPos, null) != null ||
+                BlockEntity nbe = level.getBlockEntity(neighborPos);
+                boolean isEnergyBlock = nbe != null && !nbe.isRemoved() && (
+                        level.getCapability(ModCapabilities.ENERGY_PROVIDER, neighborPos, null) != null ||
                         level.getCapability(ModCapabilities.ENERGY_RECEIVER, neighborPos, null) != null ||
-                        level.getCapability(ModCapabilities.ENERGY_CONNECTOR, neighborPos, null) != null;
+                        level.getCapability(ModCapabilities.ENERGY_CONNECTOR, neighborPos, null) != null);
 
                 if (isEnergyBlock) {
-                    pendingNodes.add(new AddNodeRequest(neighborPos, null));
+                    if (visited.add(neighborLong)) {
+                        pendingNodes.add(new AddNodeRequest(neighborPos, null));
+                    }
                     continue;
                 }
             }
 
-            // Стандартная логика соединения
+            // Standard network discovery
             if (neighbor != null && neighbor.getNetwork() != null) {
                 if (neighbor.getNetwork() != networkToAvoid) {
                     adjacentNetworks.add(neighbor.getNetwork());
@@ -233,7 +269,9 @@ public class EnergyNetworkManager extends SavedData {
                             if (level.isLoaded(linkedPos)) {
                                 BlockEntity linkedBe = level.getBlockEntity(linkedPos);
                                 if (linkedBe instanceof ConnectorBlockEntity) {
-                                    pendingNodes.add(new AddNodeRequest(linkedPos, null));
+                                    if (visited.add(linkedLong)) {
+                                        pendingNodes.add(new AddNodeRequest(linkedPos, null));
+                                    }
                                 }
                             }
                         } else if (linkedNeighbor.getNetwork() != null) {
@@ -279,47 +317,176 @@ public class EnergyNetworkManager extends SavedData {
      */
     private record AddNodeRequest(BlockPos pos, @Nullable EnergyNetwork networkToAvoid) {}
 
+    /**
+     * Merges any adjacent connectable networks (and repairs missing adjacent nodes) into an already-healthy node's network.
+     * Prevents two adjacent valid energy blocks from ever staying stranded in separate networks.
+     */
+    private void mergeAdjacentIntoExisting(BlockPos pos, EnergyNetwork currentNet, @Nullable EnergyNetwork networkToAvoid,
+                                           Queue<AddNodeRequest> pendingNodes, Set<Long> visited) {
+        EnergyNetwork main = currentNet;
+        boolean mergedAny = false;
+
+        for (Direction dir : Direction.values()) {
+            BlockPos neighborPos = pos.relative(dir);
+            long neighborLong = neighborPos.asLong();
+            if (removingPositions.contains(neighborLong)) {
+                continue;
+            }
+            if (!canConnectElectrically(pos, neighborPos, dir)) {
+                continue;
+            }
+
+            EnergyNode neighbor = allNodes.get(neighborLong);
+            if (neighbor != null && (neighbor.getNetwork() == null
+                    || !networks.contains(neighbor.getNetwork())
+                    || !neighbor.getNetwork().containsNode(neighbor))) {
+                allNodes.remove(neighborLong);
+                neighbor.setNetwork(null);
+                neighbor = null;
+            }
+
+            if (neighbor == null && level.isLoaded(neighborPos)) {
+                BlockEntity nbe = level.getBlockEntity(neighborPos);
+                boolean isEnergyBlock = nbe != null && !nbe.isRemoved() && (
+                        level.getCapability(ModCapabilities.ENERGY_PROVIDER, neighborPos, null) != null ||
+                        level.getCapability(ModCapabilities.ENERGY_RECEIVER, neighborPos, null) != null ||
+                        level.getCapability(ModCapabilities.ENERGY_CONNECTOR, neighborPos, null) != null);
+                if (isEnergyBlock && visited.add(neighborLong)) {
+                    pendingNodes.add(new AddNodeRequest(neighborPos, null));
+                }
+                continue;
+            }
+
+            if (neighbor != null && neighbor.getNetwork() != null
+                    && neighbor.getNetwork() != main
+                    && neighbor.getNetwork() != networkToAvoid) {
+                EnergyNetwork other = neighbor.getNetwork();
+                if (other.getNodeCount() > main.getNodeCount()) {
+                    other.merge(main);
+                    main = other;
+                } else {
+                    main.merge(other);
+                }
+                mergedAny = true;
+            }
+        }
+
+        if (level.isLoaded(pos)) {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be instanceof ConnectorBlockEntity connector) {
+                for (BlockPos linkedPos : connector.getConnections()) {
+                    if (linkedPos == null) continue;
+                    long linkedLong = linkedPos.asLong();
+                    EnergyNode linked = allNodes.get(linkedLong);
+                    if (linked != null && linked.getNetwork() != null
+                            && linked.getNetwork() != main
+                            && linked.getNetwork() != networkToAvoid) {
+                        EnergyNetwork other = linked.getNetwork();
+                        if (other.getNodeCount() > main.getNodeCount()) {
+                            other.merge(main);
+                            main = other;
+                        } else {
+                            main.merge(other);
+                        }
+                        mergedAny = true;
+                    }
+                }
+            }
+        }
+
+        if (mergedAny) {
+            setDirty();
+        }
+    }
+
     // ==================== УДАЛЕНИЕ / ПЕРЕДОБАВЛЕНИЕ ====================
 
     public void removeNode(BlockPos pos) {
         long posLong = pos.asLong();
-        EnergyNode node = allNodes.remove(posLong);
-
-        if (node == null) {
+        if (!removingPositions.add(posLong)) {
             return;
         }
+        try {
+            EnergyNode node = allNodes.remove(posLong);
+            if (node == null) {
+                return;
+            }
 
-        EnergyNetwork network = node.getNetwork();
-        if (network != null) {
-            network.removeNode(node);
+            EnergyNetwork network = node.getNetwork();
+            if (network != null) {
+                network.removeNode(node);
+            }
+
+            setDirty();
+        } finally {
+            removingPositions.remove(posLong);
         }
+    }
 
-        setDirty();
+    /**
+     * Called by EnergyNetwork.tick() when pruning an invalid/removed node so it is never left
+     * as a zombie entry in allNodes.
+     */
+    void pruneDeadNode(BlockPos pos, EnergyNode deadNode) {
+        long posLong = pos.asLong();
+        EnergyNode current = allNodes.get(posLong);
+        if (current == deadNode) {
+            allNodes.remove(posLong);
+            setDirty();
+        }
     }
 
     void reAddNode(BlockPos pos, @Nullable EnergyNetwork networkToAvoid) {
-        EnergyNode node = allNodes.get(pos.asLong());
+        long posLong = pos.asLong();
+        if (removingPositions.contains(posLong)) {
+            return;
+        }
+        EnergyNode node = allNodes.get(posLong);
         if (node != null) {
             node.setNetwork(null);
         }
 
-        allNodes.remove(pos.asLong());
+        allNodes.remove(posLong);
         addNode(pos, networkToAvoid);
     }
 
     /**
-     * Гарантирует, что узел существует И подключён к сети.
-     * Лечит "залипшие" узлы без сети (узел в allNodes есть, но network == null):
-     * раньше проверка hasNode() блокировала их восстановление, и рубильник
-     * приходилось "чинить" переустановкой блока.
+     * Refreshes connectivity for a block position: prunes it if no longer a valid energy block,
+     * or registers/re-merges it with all adjacent connectable energy nodes immediately.
      */
-    public void ensureNodeConnected(BlockPos pos) {
-        EnergyNode node = allNodes.get(pos.asLong());
-        if (node == null) {
-            addNode(pos);
-        } else if (node.getNetwork() == null) {
-            reAddNode(pos, null);
+    public void refreshNode(BlockPos pos) {
+        if (!level.isLoaded(pos)) {
+            return;
         }
+        level.invalidateCapabilities(pos);
+        EnergyNode probe = new EnergyNode(pos);
+        if (!probe.isValid(level)) {
+            removeNode(pos);
+            return;
+        }
+        addNode(pos);
+    }
+
+    public void ensureNodeConnected(BlockPos pos) {
+        if (!level.isLoaded(pos)) {
+            return;
+        }
+        EnergyNode existing = allNodes.get(pos.asLong());
+        if (existing != null && existing.getNetwork() != null
+                && networks.contains(existing.getNetwork())
+                && existing.getNetwork().containsNode(existing)) {
+            for (Direction dir : Direction.values()) {
+                BlockPos nPos = pos.relative(dir);
+                EnergyNode nNode = allNodes.get(nPos.asLong());
+                if (nNode != null && nNode.getNetwork() != existing.getNetwork()
+                        && canConnectElectrically(pos, nPos, dir)) {
+                    addNode(pos);
+                    return;
+                }
+            }
+            return;
+        }
+        addNode(pos);
     }
 
     // ==================== СОХРАНЕНИЕ ====================
@@ -347,6 +514,17 @@ public class EnergyNetworkManager extends SavedData {
     }
 
     private boolean checkConnection(BlockPos pos, Direction side) {
+        if (removingPositions.contains(pos.asLong())) {
+            return false;
+        }
+        if (level.getBlockState(pos).isAir()) {
+            return false;
+        }
+        BlockEntity be = level.getBlockEntity(pos);
+        if (be == null || be.isRemoved()) {
+            return false;
+        }
+
         // Проверяем Connector
         IEnergyConnector connCap = level.getCapability(ModCapabilities.ENERGY_CONNECTOR, pos, side);
         if (connCap != null) {
@@ -365,8 +543,6 @@ public class EnergyNetworkManager extends SavedData {
             return recCap.canConnectEnergy(side);
         }
 
-        // Если блока нет в нашей системе энергии, возможно это ванильный/другой мод Forge Energy?
-        // Наш менеджер работает только с нашей энергией, поэтому возвращаем false.
         return false;
     }
 

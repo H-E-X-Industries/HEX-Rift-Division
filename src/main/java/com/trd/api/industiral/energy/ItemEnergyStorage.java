@@ -37,10 +37,11 @@ public class ItemEnergyStorage implements IEnergyProvider, IEnergyReceiver {
 
     @Override
     public long receiveEnergy(long maxReceive, boolean simulate) {
-        if (!canReceive()) return 0;
+        if (maxReceive <= 0 || !canReceive()) return 0;
         long energyStored = getEnergyStored();
         long energyReceived = Math.min(capacity - energyStored, Math.min(this.maxReceive, maxReceive));
-        if (!simulate && energyReceived > 0) {
+        if (energyReceived <= 0) return 0;
+        if (!simulate) {
             setEnergyStored(energyStored + energyReceived);
         }
         return energyReceived;
@@ -55,10 +56,11 @@ public class ItemEnergyStorage implements IEnergyProvider, IEnergyReceiver {
 
     @Override
     public long extractEnergy(long maxExtract, boolean simulate) {
-        if (!canExtract()) return 0;
+        if (maxExtract <= 0 || !canExtract()) return 0;
         long energyStored = getEnergyStored();
         long energyExtracted = Math.min(energyStored, Math.min(this.maxExtract, maxExtract));
-        if (!simulate && energyExtracted > 0) {
+        if (energyExtracted <= 0) return 0;
+        if (!simulate) {
             setEnergyStored(energyStored - energyExtracted);
         }
         return energyExtracted;

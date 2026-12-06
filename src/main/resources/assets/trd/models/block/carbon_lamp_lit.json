@@ -1,0 +1,61 @@
+{
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/carbon_lamp_lit"
+  },
+  "children": {
+    "core": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/carbon_bulb_core.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/carbon_lamp_lit"
+      }
+    },
+    "filament": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/carbon_bulb_filament.obj",
+      "mtl_override": "trd:models/block/carbon_bulb_lit.mtl",
+      "flip_v": true,
+      "automatic_culling": false,
+      "shade_quads": false,
+      "emissive_ambient": true,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "bulb_tex": "trd:block/carbon_lamp_lit"
+      }
+    },
+    "glass": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/carbon_bulb_glass.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:translucent",
+      "textures": {
+        "bulb_tex": "trd:block/carbon_lamp_lit"
+      }
+    }
+  },
+  "item_render_order": [
+    "core",
+    "filament",
+    "glass"
+  ],
+  "transform": {
+    "translation": [
+      0.0,
+      -0.118,
+      0.0
+    ],
+    "rotation": [
+      0,
+      0,
+      0
+    ],
+    "scale": 1.0
+  }
+}

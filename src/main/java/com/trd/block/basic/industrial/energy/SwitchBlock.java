@@ -92,10 +92,11 @@ public class SwitchBlock extends BaseEntityBlock {
 
         BlockState newState = state.setValue(POWERED, powered);
         level.setBlock(pos, newState, 3);
+        level.invalidateCapabilities(pos);
 
         EnergyNetworkManager manager = EnergyNetworkManager.get(level);
         if (powered) {
-            manager.addNode(pos);
+            manager.refreshNode(pos);
         } else {
             manager.removeNode(pos);
         }
@@ -143,10 +144,13 @@ public class SwitchBlock extends BaseEntityBlock {
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!level.isClientSide && !state.is(newState.getBlock())) {
-            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
-        }
+        boolean blockChanged = !state.is(newState.getBlock());
         super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged && !level.isClientSide) {
+            level.invalidateCapabilities(pos);
+            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
     @Nullable

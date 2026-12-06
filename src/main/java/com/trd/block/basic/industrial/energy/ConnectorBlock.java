@@ -113,12 +113,20 @@ public class ConnectorBlock extends BaseEntityBlock {
 
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!state.is(newState.getBlock())) {
+        boolean blockChanged = !state.is(newState.getBlock());
+        if (blockChanged) {
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof ConnectorBlockEntity connector) {
                 connector.onRemoved();
             }
         }
         super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged && !level.isClientSide()) {
+            level.invalidateCapabilities(pos);
+            if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).removeNode(pos);
+            }
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 }

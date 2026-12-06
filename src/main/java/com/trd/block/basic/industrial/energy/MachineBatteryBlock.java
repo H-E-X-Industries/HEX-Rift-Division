@@ -131,14 +131,24 @@ public class MachineBatteryBlock extends BaseEntityBlock {
     }
 
     @Override
-    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
-        if (!state.is(newState.getBlock()) && !level.isClientSide()) {
-            EnergyNetworkManager.get((ServerLevel) level).removeNode(pos);
+    public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
+        super.onPlace(state, level, pos, oldState, isMoving);
+        if (!state.is(oldState.getBlock()) && !level.isClientSide()) {
+            level.invalidateCapabilities(pos);
+            if (level instanceof ServerLevel serverLevel) {
+                EnergyNetworkManager.get(serverLevel).refreshNode(pos);
+            }
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
+    }
 
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean isMoving) {
+        boolean blockChanged = !state.is(newState.getBlock());
+        if (blockChanged && !level.isClientSide()) {
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof MachineBatteryBlockEntity battery) {
-                // Извлекаем ячейки через extractCell — каждая впитает энергию из каркаса,
-                // точно так же как при извлечении отвёрткой
+                // Extract cells through extractCell so each absorbs energy from the frame before removal
                 for (int i = 0; i < MachineBatteryBlockEntity.CELL_SLOT_COUNT; i++) {
                     if (!battery.isCellEmpty(i)) {
                         ItemStack cell = battery.extractCell(i);
@@ -148,8 +158,9 @@ public class MachineBatteryBlock extends BaseEntityBlock {
                     }
                 }
 
-                // Дропаем все предметы из слотов батареек (зарядка/разрядка)
-                net.neoforged.neoforge.items.IItemHandler handler = level.getCapability(net.neoforged.neoforge.capabilities.Capabilities.ItemHandler.BLOCK, pos, state, battery, null); if (handler != null) {
+                // Drop all items from battery charging/discharging slots
+                net.neoforged.neoforge.items.IItemHandler handler = level.getCapability(net.neoforged.neoforge.capabilities.Capabilities.ItemHandler.BLOCK, pos, state, battery, null);
+                if (handler != null) {
                     for (int slot = 0; slot < handler.getSlots(); slot++) {
                         ItemStack stack = handler.getStackInSlot(slot);
                         if (!stack.isEmpty()) {
@@ -159,7 +170,15 @@ public class MachineBatteryBlock extends BaseEntityBlock {
                 }
             }
         }
+        // Remove BlockEntity FIRST so setRemoved() marks it removed before network recalculation & neighbor updates
         super.onRemove(state, level, pos, newState, isMoving);
+        if (blockChanged && !level.isClientSide()) {
+            level.invalidateCapabilities(pos);
+            if (level instanceof ServerLevel serverLevel) {
+                EnergyNetworkManager.get(serverLevel).removeNode(pos);
+            }
+            level.updateNeighborsAt(pos, state.getBlock());
+        }
     }
 
     @Override
@@ -308,6 +327,11 @@ public class MachineBatteryBlock extends BaseEntityBlock {
                     batteryBE.setChanged();
                 }
             }
+            pLevel.invalidateCapabilities(pPos);
+            if (pLevel instanceof ServerLevel serverLevel) {
+                EnergyNetworkManager.get(serverLevel).refreshNode(pPos);
+            }
+            pLevel.updateNeighborsAt(pPos, pState.getBlock());
         }
     }
 

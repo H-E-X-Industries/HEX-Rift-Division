@@ -122,6 +122,23 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
     }
 
     @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level instanceof ServerLevel serverLevel) {
+            com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).refreshNode(getBlockPos());
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        super.setRemoved();
+        if (level instanceof ServerLevel serverLevel) {
+            serverLevel.invalidateCapabilities(getBlockPos());
+            com.trd.api.industiral.energy.EnergyNetworkManager.get(serverLevel).removeNode(getBlockPos());
+        }
+    }
+
+    @Override
     public void onChunkUnloaded() {
         super.onChunkUnloaded();
         if (level != null && !level.isClientSide) {
@@ -150,8 +167,10 @@ public class ElectricFurnaceBlockEntity extends BlockEntity implements IEnergyRe
 
     @Override
     public long receiveEnergy(long maxReceive, boolean simulate) {
+        if (maxReceive <= 0 || energyStored >= MAX_ENERGY) return 0;
         long can = Math.min(MAX_ENERGY - energyStored, Math.min(maxReceive, RECEIVE_SPEED));
-        if (!simulate && can > 0) {
+        if (can <= 0) return 0;
+        if (!simulate) {
             energyStored += can;
             setChanged();
         }

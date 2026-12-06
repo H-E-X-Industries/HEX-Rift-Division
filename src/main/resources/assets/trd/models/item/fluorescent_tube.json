@@ -1,0 +1,71 @@
+{
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/fluorescent_tube"
+  },
+  "children": {
+    "caps": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/fluorescent_tube_caps.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "tube_tex": "trd:block/fluorescent_tube"
+      }
+    },
+    "glass": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/fluorescent_tube_glass.obj",
+      "flip_v": true,
+      "automatic_culling": false,
+      "emissive_ambient": false,
+      "render_type": "minecraft:cutout",
+      "textures": {
+        "tube_tex": "trd:block/fluorescent_tube"
+      }
+    }
+  },
+  "item_render_order": [
+    "caps",
+    "glass"
+  ],
+  "display": {
+    "thirdperson_righthand": {
+      "rotation": [ 75, 45, 0 ],
+      "translation": [ 0.0, 2.0, 1.0 ],
+      "scale": [ 0.42, 0.42, 0.42 ]
+    },
+    "thirdperson_lefthand": {
+      "rotation": [ 75, 45, 0 ],
+      "translation": [ 0.0, 2.0, 1.0 ],
+      "scale": [ 0.42, 0.42, 0.42 ]
+    },
+    "firstperson_righthand": {
+      "rotation": [ 20, 35, 10 ],
+      "translation": [ 1.0, 2.5, 0.0 ],
+      "scale": [ 0.46, 0.46, 0.46 ]
+    },
+    "firstperson_lefthand": {
+      "rotation": [ 20, 215, 10 ],
+      "translation": [ 1.0, 2.5, 0.0 ],
+      "scale": [ 0.46, 0.46, 0.46 ]
+    },
+    "ground": {
+      "rotation": [ 0, 0, 0 ],
+      "translation": [ 0.0, 2.5, 0.0 ],
+      "scale": [ 0.40, 0.40, 0.40 ]
+    },
+    "gui": {
+      "rotation": [ 35, 45, 0 ],
+      "translation": [ 0.0, 0.0, 0.0 ],
+      "scale": [ 0.68, 0.68, 0.68 ]
+    },
+    "fixed": {
+      "rotation": [ 0, 90, 45 ],
+      "translation": [ 0.0, 0.0, 0.0 ],
+      "scale": [ 0.62, 0.62, 0.62 ]
+    }
+  }
+}

@@ -2,6 +2,7 @@ package com.trd.api.capabilities;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import com.trd.api.components.LampComponent;
 import com.trd.api.nature.ore.oil.OilComposition;
 import com.trd.api.nature.ore.oil.OilFraction;
 import com.trd.api.nature.ore.oil.ReservoirType;
@@ -13,6 +14,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import org.jetbrains.annotations.Nullable;
 
@@ -29,6 +31,14 @@ public class ModDataComponents {
     // =========================================================
     // БАЗОВЫЕ ТИПЫ ДАННЫХ (Универсальные замены)
     // =========================================================
+
+    // Physical durability and wear tracking component for electric lamps
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<LampComponent>> LAMP_DATA =
+            DATA_COMPONENTS.register("lamp_data",
+                    () -> DataComponentType.<LampComponent>builder()
+                            .persistent(LampComponent.CODEC)
+                            .networkSynchronized(LampComponent.STREAM_CODEC)
+                            .build());
 
     // Целочисленное значение (Для температуры, режимов работы, тиров)
     public static final Supplier<DataComponentType<Integer>> INT_VALUE = DATA_COMPONENTS.register("int_value",

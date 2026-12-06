@@ -1,0 +1,12 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/empty_socket.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "socket_tex": "trd:block/empty_socket",
+    "particle": "trd:block/empty_socket"
+  }
+}
