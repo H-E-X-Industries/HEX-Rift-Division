@@ -161,6 +161,8 @@ public record HeatSourceDef(
     /** PASSIVE: каждый 1% проводимости даёт 0.2 блока радиуса (100% → 20 блоков). */
     public static final float PASSIVE_RADIUS_PER_CONDUCTIVITY = 20.0f;
     public static final float MIN_RADIUS = 1.0f;
+    /** Минимальный радиус природного источника: иначе слабый нагрев не достаёт даже до соседнего блока. */
+    public static final float MIN_PASSIVE_RADIUS = 4.0f;
     public static final float MAX_RADIUS = 20.0f;
     /** Разгон активных приборов по умолчанию: 40 секунд до полной проводимости. */
     public static final int WARMUP_TICKS = 800;
@@ -405,7 +407,7 @@ public record HeatSourceDef(
             }
             float rad;
             if (kind == Kind.PASSIVE) {
-                rad = Mth.clamp(k * PASSIVE_RADIUS_PER_CONDUCTIVITY, MIN_RADIUS, MAX_RADIUS);
+                rad = Mth.clamp(k * PASSIVE_RADIUS_PER_CONDUCTIVITY, MIN_PASSIVE_RADIUS, MAX_RADIUS);
             } else {
                 // Прибор с корпусом и принудительной конвекцией: радиус от мощности.
                 rad = Mth.clamp(outHeat * 0.3f + 2.0f, 3.5f, 9.0f);
