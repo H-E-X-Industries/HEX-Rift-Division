@@ -398,6 +398,7 @@ public class FluidNetwork {
 
     public void addNode(FluidNode node) {
         node.setNetwork(this);
+        this.isFluidCached = false; // состав сети изменился - фильтр жидкостей пересчитать
         nodes.add(node);
         this.hasCheckedMeltdown = false;
     }
@@ -405,6 +406,7 @@ public class FluidNetwork {
     public void removeNode(FluidNode node) {
         nodes.remove(node);
         node.setNetwork(null);
+        this.isFluidCached = false; // состав сети изменился - фильтр жидкостей пересчитать
         this.hasCheckedMeltdown = false;
         if (!nodes.isEmpty()) rebuildNetwork();
         else manager.removeNetwork(this);
@@ -460,6 +462,7 @@ public class FluidNetwork {
         if (this == other) return;
         if (other.nodes.size() > this.nodes.size()) { other.merge(this); return; }
         for (FluidNode node : other.nodes) { node.setNetwork(this); this.nodes.add(node); }
+        this.isFluidCached = false; // слияние сетей - фильтр жидкостей пересчитать
         other.nodes.clear();
         manager.removeNetwork(other);
         this.hasCheckedMeltdown = false;

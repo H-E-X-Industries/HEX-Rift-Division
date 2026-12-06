@@ -1,5 +1,6 @@
 package com.trd.api.nature.climate.system.room;
 
+import com.trd.api.nature.climate.system.ActiveWorkingTracker;
 import com.trd.api.nature.climate.system.HeatSourceDef;
 import com.trd.api.nature.climate.system.HeatSourceRegistry;
 import com.trd.api.nature.climate.system.IHeatSource;
@@ -43,10 +44,32 @@ public final class RoomClimateHelper {
 
     public static final float NEUTRAL_TEMP = 15.0f;
 
+    // ── Теплофизика комнаты ─────────────────────────────────────────────
+    /** Теплопроводность оболочки: обмен тепла на блок поверхности в секунду. */
+    private static final float SHELL_CONDUCTIVITY = 0.002f;
+    private static final float MIN_EXCHANGE_RATE = 0.0005f;
+    private static final float MAX_EXCHANGE_RATE = 0.05f;
+    /** Связь отдачи источника с теплоёмкостью комнаты. */
+    private static final float SOURCE_COUPLING = 0.08f;
+    /** Один источник не может менять комнату быстрее этого, в секунду. */
+    private static final float MAX_SOURCE_RATE = 0.5f;
+    /** Максимальный шаг температуры комнаты за обновление (1 секунда), °C. */
+    private static final float MAX_ROOM_STEP = 2.0f;
+
+    // ── Пробоины ────────────────────────────────────────────────────────
+    /** Проводимость открытой пробоины: обмен на блок площади в секунду. */
+    private static final float BREACH_CONDUCTIVITY = 0.5f;
+    /** С такой площади комната считается полностью открытой (стены снесены). */
+    private static final int FULL_BREACH_AREA = 64;
+    private static final float MIN_BREACH_RATE = 0.002f;
+    private static final float MAX_BREACH_RATE = 0.35f;
+    /** Скорость обмена полностью открытой комнаты. */
+    private static final float FULL_BREACH_RATE = 0.1f;
+
     private RoomClimateHelper() {
     }
 
-    public record ThermalSourceInfo(float targetTemp, float power, boolean isCooling) {}
+    public record ThermalSourceInfo(float targetTemp, float output, float power, boolean isCooling) {}
 
     /**
      * Возвращает параметры теплового источника (целевая температура и мощность).
@@ -64,6 +87,7 @@ public final class RoomClimateHelper {
 
         float deviceTemp = 1.0f; // ванильные источники: активное состояние = полная мощность
         float reserve = 1.0f;    // пассивные: запас эффективности из живого состояния
+        float ramp = 1.0f;
         HeatSourceDef def;
 
         if (HeatSourceRegistry.usesBlockEntity(state.getBlock())
@@ -75,6 +99,7 @@ public final class RoomClimateHelper {
             if (def == null) {
                 return null;
             }
+            ramp = ActiveWorkingTracker.ramp(level, pos, true, def);
             deviceTemp = heatSource.getSourceTemperature();
             if (def.powerAt(deviceTemp) <= 0.0f) {
                 return null;
@@ -82,7 +107,15 @@ public final class RoomClimateHelper {
         } else {
             def = HeatSourceRegistry.resolveState(state);
             if (def == null) {
+                // Сброс разгона выключенного прибора (потухшая ванильная печь).
+                HeatSourceDef inactive = HeatSourceRegistry.defForBlock(state.getBlock());
+                if (inactive != null && inactive.dynamicConductivity()) {
+                    ActiveWorkingTracker.reset(level, pos);
+                }
                 return null;
+            }
+            if (def.dynamicConductivity()) {
+                ramp = ActiveWorkingTracker.ramp(level, pos, true, def);
             }
             // Пассивный источник: живой запас из хранилища состояний. Даже вынесенный
             // из комнаты блок сохраняет свою эффективность (см. спецификацию v2).
@@ -95,30 +128,28 @@ public final class RoomClimateHelper {
             }
         }
 
+        // Фоновые источники (текучая лава) не влияют на температуру комнаты.
+        if (def.background()) {
+            return null;
+        }
+
         if (isLargeRoom && def.negligibleInLargeRooms()) {
             return null;
         }
 
-        float basePower = def.powerAt(deviceTemp) * reserve;
+        float basePower = def.powerAt(deviceTemp) * reserve * ramp;
         if (basePower <= 0.0f) {
             return null;
         }
         
         // Ощущаемый выход источника — в той же шкале, что и температура игрока.
         // Живой запас (лава остывает, лёд тает) срезает и цель, и мощность.
+        // Ceiling of the source: the temperature it pulls the room toward.
         float baseOutput = def.isCooling() ? def.coolingPower() : def.outputHeat();
-        float effectiveOutput = baseOutput * reserve;
         float target = def.isCooling()
-                ? NEUTRAL_TEMP - effectiveOutput
-                : NEUTRAL_TEMP + effectiveOutput;
-
-        // Мощность: чем больше комната, тем сложнее её прогреть.
-        // Делитель 20 (вместо прежних 100) компенсирует переход outputHeat из физических
-        // сотен градусов в ощущаемые единицы — иначе комната прогревалась бы за часы.
-        float volumeScale = 100.0f; // 100 блоков = 1x масштаб
-        float power = (baseOutput / 20.0f) * basePower / (1.0f + roomVolume / volumeScale);
-
-        return new ThermalSourceInfo(target, power, def.isCooling());
+                ? NEUTRAL_TEMP - baseOutput
+                : NEUTRAL_TEMP + baseOutput;
+        return new ThermalSourceInfo(target, baseOutput, basePower, def.isCooling());
     }
 
     /**
@@ -151,6 +182,17 @@ public final class RoomClimateHelper {
     }
 
     /**
+     * Скорость обмена тепла с улицей через оболочку, за секунду.
+     * Приблизительная площадь поверхности куба делить на его объём:
+     * маленькая комната остывает/нагревается заметно, большая почти не меняется.
+     */
+    public static float passiveExchangeRate(int volume) {
+        int v = Math.max(1, volume);
+        float shell = 6.0f * (float) Math.cbrt((double) v * v);
+        return Mth.clamp(SHELL_CONDUCTIVITY * shell / v, MIN_EXCHANGE_RATE, MAX_EXCHANGE_RATE);
+    }
+
+    /**
      * Возвращает коэффициент скорости пассивного теплообмена (в секунду).
      */
     public static float getThermalInertiaRate(int volume) {
@@ -160,7 +202,14 @@ public final class RoomClimateHelper {
     }
 
     /**
-     * Выполняет 1-секундный шаг изменения температуры герметичной комнаты.
+     * Один секундный шаг температуры комнаты.
+     * <p>
+     * Модель — как у нагревателя: комната имеет теплоёмкость, пропорциональную
+     * объёму, оболочка постоянно обменивается теплом с улицей, а каждый источник
+     * тянет комнату к своему потолку ({@code targetTemp}) с силой, которая делится
+     * на весь объём. Поэтому маленькую комнату легко прогреть одним источником,
+     * а большая требует много источников или более мощных аналогов; и чем дальше
+     * температура от равновесия с улицей, тем сложнее её удерживать.
      */
     public static float updateRoomTemperature(
             float currentRoomTemp,
@@ -171,83 +220,63 @@ public final class RoomClimateHelper {
     ) {
         int v = Math.max(1, volume);
         float newTemp = currentRoomTemp;
-        boolean isLargeRoom = v > 500;
 
-        // 1. Пассивное стремление к +15°C работает для малых помещений (до 500 блоков).
-        if (v <= 500) {
-            float passiveTarget = calculatePassiveTarget(ambientTemp, v);
-            float inertiaRate = getThermalInertiaRate(v);
-            newTemp += (passiveTarget - newTemp) * inertiaRate;
-        } else {
-            // Для больших комнат: если нет источников, температура спадает к нейтрали
-            // Скорость спада зависит от объёма (больше объём = медленнее спад)
-            boolean hasSources = cachedSources != null && !cachedSources.isEmpty();
-            if (!hasSources) {
-                float inertiaRate = getThermalInertiaRate(v);
-                newTemp += (NEUTRAL_TEMP - newTemp) * inertiaRate;
-            }
-        }
+        // 1. Passive exchange with the outside through the sealed shell.
+        //    Small rooms are insulated by their walls (target buffed toward +15 C),
+        //    big rooms exchange almost with the raw ambient.
+        float outside = calculatePassiveTarget(ambientTemp, v);
+        newTemp += (outside - newTemp) * passiveExchangeRate(v);
 
-        // 2. Активные источники тепла и холода
+        // 2. Sources: each one pulls the room toward its own ceiling. The pull is
+        //    shared over the whole room volume, so size matters.
         if (cachedSources != null && !cachedSources.isEmpty()) {
+            boolean isLargeRoom = v > 500;
             float totalDelta = 0.0f;
             for (BlockPos pos : cachedSources) {
                 ThermalSourceInfo src = getSourceInfo(level, pos, isLargeRoom, v);
-                if (src == null) continue;
-
-                if (!src.isCooling()) {
-                    // Источник нагрева: греет ТОЛЬКО если текущая температура ниже его целевой!
-                    if (newTemp < src.targetTemp()) {
-                        float potential = src.targetTemp() - newTemp;
-                        // Скорость зависит от разницы температур (чем больше разница, тем быстрее)
-                        float tempFactor = Math.min(potential / 50.0f, 2.0f); // до 2x при разнице 100°C
-                        float rate = src.power() * tempFactor / (18.0f + v * 0.12f);
-                        totalDelta += potential * rate;
-                    }
-                } else {
-                    // Источник охлаждения: охлаждает только если температура выше его целевой
-                    if (newTemp > src.targetTemp()) {
-                        float potential = src.targetTemp() - newTemp;
-                        // Скорость зависит от разницы температур (чем больше разница, тем быстрее)
-                        float tempFactor = Math.min(Math.abs(potential) / 50.0f, 2.0f);
-                        float rate = src.power() * tempFactor / (18.0f + v * 0.12f);
-                        totalDelta += potential * rate;
-                    }
+                if (src == null) {
+                    continue;
                 }
+                float potential = src.targetTemp() - newTemp;
+                if (src.isCooling() ? potential >= 0.0f : potential <= 0.0f) {
+                    continue; // the source cannot pull past its own ceiling
+                }
+                float rate = Math.min(SOURCE_COUPLING * src.output() * src.power() / v, MAX_SOURCE_RATE);
+                totalDelta += potential * rate;
             }
-
-            totalDelta = Mth.clamp(totalDelta, -1.5f, 1.5f);
-            newTemp += totalDelta;
+            newTemp += Mth.clamp(totalDelta, -MAX_ROOM_STEP, MAX_ROOM_STEP);
         }
 
         return newTemp;
     }
 
     /**
-     * Расчет температуры для разгерметизированного помещения с учетом сквозняка через дверь.
+     * Один секундный шаг температуры разгерметизированной комнаты.
+     * <p>
+     * Скорость утечки зависит от суммарной площади пробоин и объёма комнаты:
+     * одна дырка в маленькой комнате меняет климат быстро, та же дырка в
+     * огромном помещении — почти незаметно. Несколько пробоин считаются вместе
+     * одним числом (площадь), поэтому обрушенные стены не превращаются в тысячи
+     * отдельных пробоин. Разница температур с улицей (закон Ньютона) ускоряет
+     * выравнивание: чем горячее/холоднее комната, тем быстрее она остывает.
+     *
+     * @param breachArea суммарная площадь открытых блоков оболочки
      */
-    public static float updateBreachedRoomTemperature(float currentRoomTemp, float ambientTemp, int volume, boolean isDoor) {
+    public static float updateBreachedRoomTemperature(float currentRoomTemp, float ambientTemp,
+                                                      int volume, int breachArea, boolean isDoor) {
         int v = Math.max(1, volume);
+        int area = Math.max(1, breachArea);
         float leakRate;
-        if (isDoor) {
-            // Открытая дверь / люк: мощная вентиляция и сквозняк
-            // Будка 10 бл: ~10% в сек (выдувает за 10-15 сек)
-            // Комната 96 бл: ~6% в сек (выдувает за 20-25 сек)
-            // Помещение 500 бл: ~3% в сек (выдувает за 40 сек)
-            // Пещера 12 000 бл: ~0.0015 в сек (держит тепло 15-20 мин)
-            leakRate = 1.0f / (10.0f + v * 0.07f);
-            leakRate = Mth.clamp(leakRate, 0.001f, 0.12f);
+        if (area >= FULL_BREACH_AREA) {
+            // Walls are gone: the room is effectively open air.
+            leakRate = FULL_BREACH_RATE;
         } else {
-            // Обычная пробоина в породе / стене (1 блок)
-            // Пещера 12 000+ бл: ~0.0005 в сек (25-35 мин)
-            leakRate = 1.0f / (40.0f + v * 0.15f);
-            leakRate = Mth.clamp(leakRate, 0.0004f, 0.03f);
+            leakRate = Mth.clamp(BREACH_CONDUCTIVITY * area / v, MIN_BREACH_RATE, MAX_BREACH_RATE);
         }
-
         return currentRoomTemp + (ambientTemp - currentRoomTemp) * leakRate;
     }
 
     public static float updateBreachedRoomTemperature(float currentRoomTemp, float ambientTemp, int volume) {
-        return updateBreachedRoomTemperature(currentRoomTemp, ambientTemp, volume, false);
+        return updateBreachedRoomTemperature(currentRoomTemp, ambientTemp, volume, 1, false);
     }
 }

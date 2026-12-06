@@ -71,8 +71,8 @@ public class TemperatureEffectApplier {
         player.setTicksFrozen(player.getTicksRequiredToFreeze());
 
         // Расчет урона от холода: 0.5 сердца при -10°C, до 1 сердца при -20°C
-        float damage = Math.abs(temp) * 0.05f;
-        damage = Math.min(damage, 2.0f);
+        // Cold scales with severity: no damage above -20 C, up to 2 at -120 C.
+        float damage = temp <= -20.0f ? Math.min((-temp - 20.0f) * 0.02f, 2.0f) : 0.0f;
         
         if (damage > 0) {
             // Наносим ванильный урон от замерзания
@@ -124,16 +124,18 @@ public class TemperatureEffectApplier {
     private static void applyOverheatingEffects(Player player, float temp) {
         player.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, EFFECT_DURATION, 1, false, false));
         
-        float damage = (temp - 40.0f) * 0.1f;
-        damage = Math.min(damage, 2.0f);
+        // Heat scales with severity: burns start at 60 C, up to 2 at 160 C.
+        float damage = temp >= 60.0f ? Math.min((temp - 60.0f) * 0.02f, 2.0f) : 0.0f;
         
         if (damage > 0) {
             player.hurt(player.damageSources().onFire(), damage);
         }
         
         // Шанс загореться при экстремальной жаре
-        if (temp > 50.0f && player.getRandom().nextFloat() < 0.1f) {
-            player.setRemainingFireTicks(60); // 3 секунды горения
+        if (temp >= 99.0f) {
+            player.setRemainingFireTicks(60); // blood is boiling: real burns
+        } else if (temp > 80.0f && player.getRandom().nextFloat() < 0.15f) {
+            player.setRemainingFireTicks(40);
         }
         
         player.getFoodData().addExhaustion(0.15f);

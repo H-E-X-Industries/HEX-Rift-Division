@@ -194,14 +194,8 @@ public class MercuryThermometerBlock extends BaseEntityBlock implements SimpleWa
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hitResult) {
-        if (!level.isClientSide()) {
-            BlockEntity be = level.getBlockEntity(pos);
-            if (be instanceof MercuryThermometerBlockEntity thermometer) {
-                String reading = String.format(Locale.ROOT, "%.1f°C", thermometer.getDisplayedTemp());
-                player.displayClientMessage(
-                        Component.translatable("message.trd.thermometer.reading", reading), false);
-            }
-        }
+        // Показания выводятся только HUD-ом при наведении (StationaryThermometerHud):
+        // это начальная версия прибора, в чат ничего не пишем.
         return InteractionResult.sidedSuccess(level.isClientSide());
     }
 

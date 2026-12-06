@@ -1135,5 +1135,17 @@
   "tooltip.trd.machine.mud_cross.desc": "|Mud Cross| - wellhead base module (3x3) with a center borehole opening. Outputs |Wellhead Fluid| through fluid ports and controller. At |200 bar| it vents gas; at |250 bar| the wellhead detonates.",
   "tooltip.trd.machine.rotary_table.desc": "|Rotary Table| - central drill drive mounted on the |9x9 concrete platform| (|Bright Hazard Concrete| rim, |Light Textured Concrete| center). Accepts |45-75 RPM| torque on the right kinetic port and |redstone| control on any block. Auto-assembles the derrick once the |5x5 crown frame| (|Decorative Industrial Block| corners + |Beam Block| or P2P beams) (+20 blocks above platform) and |4 P2P beams| are built.",
   "tooltip.trd.machine.pipe_drum.desc": "|Drill Pipe Drum| - 6-slot carousel feeder placed flush behind the |Rotary Table|. Receives |JE energy| strictly from its outward north face and consumes |1000 JE| per 60° index. Right-click empty slots with |Drill Pipes| to load.",
-  "tooltip.trd.machine.drill_pipe.desc": "|Drill Pipe| - 1x1x4 modular drilling segment. Load into a |Drill Pipe Drum| to reach underground oil pockets, or place horizontally as decor by clicking a |side face| (or |Shift+RMB| on top/bottom)."
+  "tooltip.trd.machine.drill_pipe.desc": "|Drill Pipe| - 1x1x4 modular drilling segment. Load into a |Drill Pipe Drum| to reach underground oil pockets, or place horizontally as decor by clicking a |side face| (or |Shift+RMB| on top/bottom).",
+  "message.trd.thermometer.block_temp": "Block temperature: %s",
+  "chat.trd.thermometer.physical_room": "yes (in a sealed room)",
+  "chat.trd.thermometer.physical_external": "yes (under external influence)",
+  "chat.trd.thermometer.physical_no": "no",
+  "feeling.trd.temperature.hot1": "its getting a bit warm here..",
+  "feeling.trd.temperature.hot2": "the heat is becoming unbearable..",
+  "feeling.trd.temperature.hot3": "its too hot here!",
+  "feeling.trd.temperature.hot4": "I can feel my blood boiling..",
+  "feeling.trd.temperature.cold1": "its getting a bit chilly..",
+  "feeling.trd.temperature.cold2": "the cold seeps into my bones..",
+  "feeling.trd.temperature.cold3": "Im freezing!",
+  "feeling.trd.temperature.cold4": "I can feel my blood freezing.."
 }

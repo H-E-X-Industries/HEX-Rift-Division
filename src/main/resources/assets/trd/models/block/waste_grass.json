@@ -4,7 +4,7 @@
     "particle": "trd:block/waste_grass",
     "side": "trd:block/waste_grass",
     "top": "trd:block/waste_grass_top",
-    "bottom": "trd:block/waste_grass_top"
+    "bottom": "trd:block/dirt"
   },
   "elements": [
     {
