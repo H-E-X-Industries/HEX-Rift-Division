@@ -1,6 +1,9 @@
 package com.trd.api.nature.climate.system.block;
 
 import com.trd.api.nature.climate.system.calculation.HeatSourceHelper;
+import com.trd.api.nature.climate.system.HeatSourceDef;
+import com.trd.api.nature.climate.system.HeatSourceRegistry;
+import com.trd.api.nature.climate.system.room.ThermalStateStore;
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -45,6 +48,10 @@ public final class BlockHeatStore extends SavedData {
     private static final float DECAY_PER_SECOND = 0.04f;
     /** Прогрев, после которого блок поджигается. */
     private static final float IGNITE_PROGRESS = 0.5f;
+    /** Минимальное внешнее тепловое воздействие, делающее источник физичным вне комнаты. */
+    private static final float EXTERNAL_INFLUENCE_MIN = 20.0f;
+    /** Сколько тиков живёт внешнее воздействие без обновления. */
+    private static final long EXTERNAL_HOLD_TICKS = 20L;
 
     private final Long2FloatOpenHashMap progress = new Long2FloatOpenHashMap();
 
@@ -115,11 +122,29 @@ public final class BlockHeatStore extends SavedData {
                 long key = it.nextLong();
                 BlockPos pos = BlockPos.of(key);
                 BlockState state = level.getBlockState(pos);
+                // Passive sources touched by a strong external heat (ice next to
+                // lava) become physical even outside sealed rooms and spend reserve.
+                HeatSourceDef sourceDef = HeatSourceRegistry.resolveState(state);
+                if (sourceDef != null && sourceDef.isPassive() && sourceDef.hasDepletion()) {
+                    float external = externalInfluence(pos, sources, sourceDef);
+                    if (Math.abs(external) >= EXTERNAL_INFLUENCE_MIN) {
+                        ThermalStateStore.get(level).applyExternal(pos, external,
+                                level.getGameTime() + EXTERNAL_HOLD_TICKS);
+                    }
+                }
+                // Snow simply melts away above +1 C.
+                float meltAway = BlockHeatRules.meltAwayTemp(state);
+                if (!Float.isNaN(meltAway)) {
+                    if (HeatSourceHelper.sampleHottest(pos, sources) > meltAway) {
+                        meltAway(level, pos, state);
+                    }
+                    continue;
+                }
                 float threshold = BlockHeatRules.igniteTemp(state);
                 if (threshold >= Float.MAX_VALUE) {
                     continue;
                 }
-                float temp = sampleTemp(pos, sources);
+                float temp = HeatSourceHelper.sampleHottest(pos, sources);
                 if (temp <= threshold) {
                     continue;
                 }
@@ -162,42 +187,44 @@ public final class BlockHeatStore extends SavedData {
         return candidates;
     }
 
-    /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
-    private static final float CONTACT_FRACTION = 0.25f;
 
-    /** Температура воздуха в центре блока без расчёта перекрытий (быстро и достаточно). */
-    private static float sampleTemp(BlockPos pos, List<HeatSourceHelper.HeatSource> sources) {
+    /**
+     * Внешнее воздействие на блок: самое сильное по модулю тепло от источников
+     * <b>другого типа</b>. Собственный жар блока не считается воздействием,
+     * поэтому одинокая лава не тратит запас сама от себя.
+     */
+    private static float externalInfluence(BlockPos pos, List<HeatSourceHelper.HeatSource> sources,
+                                           HeatSourceDef self) {
         Vec3 point = new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         float best = 0.0f;
         for (HeatSourceHelper.HeatSource source : sources) {
-            double radius = source.radius();
-            if (radius <= 0.0) {
+            if (sameFamily(source.def(), self)) {
                 continue;
             }
-            BlockPos cell = source.nearestCell(point);
-            double dx = cell.getX() + 0.5 - point.x;
-            double dy = cell.getY() + 0.5 - point.y;
-            double dz = cell.getZ() + 0.5 - point.z;
-            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-            float temp = 0.0f;
-            if (distance <= radius) {
-                float factor = (float) (distance / radius);
-                float p = source.def().falloffExponent();
-                float falloff = (float) (Math.pow(1.0 - factor, p) * (1.0 + p * factor));
-                temp = source.effectiveHeat() * falloff;
+            // Two heaters next to each other are not an external influence:
+            // only a heater + cooler pair interacts.
+            if (source.def().isCooling() == self.isCooling()) {
+                continue;
             }
-            // Вплотную к источнику воздушный зазор тонкий: блок получает долю
-            // температуры самого источника, а не ослабленное излучение.
-            if (distance <= 1.5 && source.effectiveHeat() > 0.0f) {
-                temp = Math.max(temp, source.sourceTemp() * CONTACT_FRACTION);
+            float temp = HeatSourceHelper.sourceTemperatureAt(point, source);
+            if (Math.abs(temp) > Math.abs(best)) {
+                best = temp;
             }
-            best = Math.max(best, temp);
         }
         return best;
     }
 
     /** Поджигает блок сверху, если там есть место. */
+    /** Таяние снега: слой уменьшается, снежный блок исчезает. */
+    private static void meltAway(ServerLevel level, BlockPos pos, BlockState state) {
+        if (state.is(Blocks.SNOW) && state.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS) > 1) {
+            level.setBlock(pos, state.setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS,
+                    state.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS) - 1), 3);
+        } else {
+            level.removeBlock(pos, false);
+        }
+    }
+
     private static void tryIgnite(ServerLevel level, BlockPos pos) {
         BlockPos above = pos.above();
         if (level.getBlockState(above).isAir()) {
@@ -217,5 +244,25 @@ public final class BlockHeatStore extends SavedData {
         if (level.getBlockState(above).isAir()) {
             level.setBlock(above, Blocks.FIRE.defaultBlockState(), 3);
         }
+    }
+
+    /**
+     * Один и тот же вид тепла (лава и текучая лава, лёд и синий лёд...):
+     * собственный жар не считается внешним воздействием.
+     */
+    private static boolean sameFamily(HeatSourceDef a, HeatSourceDef b) {
+        String pa = a.id().substring(a.id().indexOf(':') + 1);
+        String pb = b.id().substring(b.id().indexOf(':') + 1);
+        for (String token : pa.split("[:_]")) {
+            if (token.length() < 3) {
+                continue;
+            }
+            for (String other : pb.split("[:_]")) {
+                if (token.equals(other)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

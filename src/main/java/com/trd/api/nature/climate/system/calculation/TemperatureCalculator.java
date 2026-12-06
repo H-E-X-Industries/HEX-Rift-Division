@@ -30,6 +30,10 @@ public class TemperatureCalculator {
      * Используется контроллерами герметичных помещений для расчета теплообмена с внешней средой.
      */
     public static float calculateOutdoorAmbient(Level level, BlockPos pos) {
+        float nether = netherAmbient(level, pos);
+        if (!Float.isNaN(nether)) {
+            return nether;
+        }
         float envTemp = getBiomeTemperature(level, pos);
         envTemp += getAltitudeEffect(pos.getY());
         envTemp = applySubterraneanStabilization(level, pos, envTemp);
@@ -209,6 +213,14 @@ public class TemperatureCalculator {
             // (воздух помещения частично поглощает излучение — множитель 0.65)
             return new Ambient(envTemp, 1.0f, 0.65f);
         }
+        float nether = netherAmbient(level, pos);
+        if (!Float.isNaN(nether)) {
+            if (inWater) {
+                nether += getWaterEffect(nether);
+            }
+            return new Ambient(nether, shelterLevel, 1.0f);
+        }
+
 
         // 1. Базовая температура биома
         float envTemp = getBiomeTemperature(level, pos);
@@ -356,6 +368,20 @@ public class TemperatureCalculator {
             return weatherEffect * (1.0f - shelterLevel * 0.8f);
         }
         return weatherEffect;
+    }
+
+    /**
+     * Ад: по умолчанию во всех биомах 75 °C, в долине песка душ прохладнее — 30 °C.
+     * Возвращает {@link Float#NaN}, если измерение не ад.
+     */
+    private static float netherAmbient(Level level, BlockPos pos) {
+        if (level.dimension() != Level.NETHER) {
+            return Float.NaN;
+        }
+        if (level.getBiome(pos).is(net.minecraft.world.level.biome.Biomes.SOUL_SAND_VALLEY)) {
+            return 30.0f;
+        }
+        return 75.0f;
     }
 
     /**

@@ -12,11 +12,22 @@ import net.minecraft.world.level.block.state.properties.Property;
  * Нагретые ванильные блоки сначала загораются, а потом превращаются в
  * выжженные версии мода ({@code waste_*}). Порог зависит от материала:
  * трава сохнет быстрее дерева. Блоки без выжженной формы (листва, шерсть)
- * просто сгорают.
+ * просто сгорают. Снег не горит — он тает при +1 °C.
  */
 public final class BlockHeatRules {
 
     private BlockHeatRules() {
+    }
+
+    /**
+     * Блоки, которые просто исчезают при нагреве выше порога (снег тает при +1 °C).
+     * Возвращает температуру плавления или {@link Float#NaN}, если правило не применимо.
+     */
+    public static float meltAwayTemp(BlockState state) {
+        if (state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK)) {
+            return 1.0f;
+        }
+        return Float.NaN;
     }
 
     /** Порог, °C, с которого блок начинает накапливать прогрев (MAX_VALUE — не горит). */
@@ -76,7 +87,7 @@ public final class BlockHeatRules {
     }
 
     /**
-     * Переносит общие свойства (ось бревна, форму ступеней, направление забора...)
+     * Переносит общие свойства (ось бревна, форму ступеней, направление заб��ра...)
      * с исходного блока на выжженную форму.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})

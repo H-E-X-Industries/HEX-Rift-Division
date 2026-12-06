@@ -49,13 +49,30 @@ public final class ThermalStateStore extends SavedData {
     private static final float STEAM_BUBBLE_CHANCE = 0.25f;
 
     /** Одна запись состояния блока. */
-    public record ThermalState(float reserve, boolean physical) {
+    /**
+     * Одна запись состояния блока.
+     * <p>
+     * {@code externalTemp}/{@code externalUntil} — внешнее тепловое воздействие:
+     * температура воздуха у блока и время (в тиках мира), до которого она
+     * актуальна. Пока воздействие действует, блок физичен даже вне герметичной
+     * комнаты (лёд рядом с лавой тратит запас). Ноль/истёкшее время = нет влияния.
+     */
+    public record ThermalState(float reserve, boolean physical, float externalTemp, long externalUntil) {
+
+        public ThermalState(float reserve, boolean physical) {
+            this(reserve, physical, 0.0f, 0L);
+        }
+
         public ThermalState withReserve(float value) {
-            return new ThermalState(Mth.clamp(value, 0.0f, 1.0f), physical);
+            return new ThermalState(Mth.clamp(value, 0.0f, 1.0f), physical, externalTemp, externalUntil);
         }
 
         public ThermalState withPhysical(boolean value) {
-            return new ThermalState(reserve, value);
+            return new ThermalState(reserve, value, externalTemp, externalUntil);
+        }
+
+        public ThermalState withExternal(float temp, long until) {
+            return new ThermalState(reserve, physical, temp, until);
         }
     }
 
@@ -80,8 +97,10 @@ public final class ThermalStateStore extends SavedData {
             long pos = entry.getLong("p");
             float reserve = Mth.clamp(entry.getFloat("r"), 0.0f, 1.0f);
             boolean physical = entry.getBoolean("f");
+            float external = entry.getFloat("x");
+            long externalUntil = entry.getLong("u");
             if (store.states.size() < MAX_ENTRIES) {
-                store.states.put(pos, new ThermalState(reserve, physical));
+                store.states.put(pos, new ThermalState(reserve, physical, external, externalUntil));
             }
         }
         return store;
@@ -95,6 +114,8 @@ public final class ThermalStateStore extends SavedData {
             record.putLong("p", entry.getLongKey());
             record.putFloat("r", entry.getValue().reserve());
             record.putBoolean("f", entry.getValue().physical());
+            record.putFloat("x", entry.getValue().externalTemp());
+            record.putLong("u", entry.getValue().externalUntil());
             list.add(record);
         }
         tag.put("states", list);
@@ -211,13 +232,22 @@ public final class ThermalStateStore extends SavedData {
             ThermalState state = states.get(key);
             SealedRoom room = findRoom(level, pos);
 
-            if (room == null) {
-                // Вынесен из комнаты (или комната разгерметизирована): запас замораживается.
-                if (state.physical()) {
-                    states.put(key, state.withPhysical(false));
-                    dirty = true;
+            float environmentTemp;
+            if (room != null) {
+                environmentTemp = room.getRoomTemperature();
+            } else {
+                // Outside a sealed room: only a strong external thermal influence
+                // (ice next to lava) keeps the source physical.
+                boolean influenced = state.externalTemp() != 0.0f
+                        && level.getGameTime() < state.externalUntil();
+                if (!influenced) {
+                    if (state.physical() || state.externalTemp() != 0.0f) {
+                        states.put(key, state.withPhysical(false).withExternal(0.0f, 0L));
+                        dirty = true;
+                    }
+                    continue;
                 }
-                continue;
+                environmentTemp = state.externalTemp();
             }
 
             if (!state.physical()) {
@@ -226,7 +256,7 @@ public final class ThermalStateStore extends SavedData {
                 dirty = true;
             }
 
-            float newReserve = updateReserve(def, state.reserve(), room.getRoomTemperature());
+            float newReserve = updateReserve(def, state.reserve(), environmentTemp);
             if (Math.abs(newReserve - state.reserve()) > 1.0e-5f) {
                 state = state.withReserve(newReserve);
                 states.put(key, state);
@@ -314,6 +344,25 @@ public final class ThermalStateStore extends SavedData {
         }
 
         if (dirty) setDirty();
+    }
+
+    /**
+     * Внешнее тепловое воздействие на пассивный источник вне комнаты:
+     * записывает температуру воздуха у блока и время, до которого она актуальна.
+     * Пока воздействие действует, блок физичен и тратит запас.
+     */
+    public void applyExternal(BlockPos pos, float temp, long until) {
+        long key = pos.asLong();
+        ThermalState current = states.get(key);
+        if (current == null) {
+            if (states.size() >= MAX_ENTRIES) {
+                return;
+            }
+            states.put(key, new ThermalState(1.0f, true, temp, until));
+        } else {
+            states.put(key, current.withExternal(temp, until).withPhysical(true));
+        }
+        setDirty();
     }
 
     /**

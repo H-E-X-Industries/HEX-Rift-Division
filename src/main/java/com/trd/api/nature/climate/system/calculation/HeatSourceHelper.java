@@ -982,4 +982,54 @@ public final class HeatSourceHelper {
         }
         return blocked;
     }
+
+    /** Доля температуры источника, передаваемая вплотную прилегающему блоку. */
+    public static final float CONTACT_FRACTION = 0.6f;
+
+    /**
+     * Температура, которую источник создаёт в точке: плюс для нагревателя,
+     * минус для охладителя. Учитывает спад по расстоянию и контакт вплотную.
+     */
+    public static float sourceTemperatureAt(Vec3 point, HeatSource source) {
+        double radius = source.radius();
+        if (radius <= 0.0) {
+            return 0.0f;
+        }
+        BlockPos cell = source.nearestCell(point);
+        double dx = cell.getX() + 0.5 - point.x;
+        double dy = cell.getY() + 0.5 - point.y;
+        double dz = cell.getZ() + 0.5 - point.z;
+        double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        float magnitude = 0.0f;
+        if (distance <= radius) {
+            float factor = (float) (distance / radius);
+            float p = source.def().falloffExponent();
+            float falloff = (float) (Math.pow(1.0 - factor, p) * (1.0 + p * factor));
+            magnitude = source.effectiveHeat() * falloff;
+        }
+        // Вплотную к источнику воздушный зазор тонкий: блок получает долю
+        // температуры самого источника, а не ослабленное излучение.
+        if (distance <= 1.5 && source.effectiveHeat() > 0.0f) {
+            magnitude = Math.max(magnitude, Math.abs(source.sourceTemp()) * CONTACT_FRACTION);
+        }
+        if (magnitude <= 0.0f) {
+            return 0.0f;
+        }
+        return source.def().isCooling() ? -magnitude : magnitude;
+    }
+
+    /**
+     * Самое сильное тепловое воздействие источников на блок, °C.
+     * Та же шкала, что и у системы нагрева блоков: контакт даёт многократно
+     * больше, чем луч на расстоянии.
+     */
+    public static float sampleHottest(BlockPos pos, List<HeatSource> sources) {
+        Vec3 point = probePoint(pos);
+        float best = 0.0f;
+        for (HeatSource source : sources) {
+            best = Math.max(best, sourceTemperatureAt(point, source));
+        }
+        return best;
+    }
 }

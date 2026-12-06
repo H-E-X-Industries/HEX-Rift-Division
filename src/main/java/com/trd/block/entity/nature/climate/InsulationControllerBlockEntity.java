@@ -316,8 +316,8 @@ public class InsulationControllerBlockEntity extends BlockEntity implements Seal
 
         return Component.literal(String.format(
                 Locale.ROOT,
-                "§aПомещение герметично. Объем: %d бл. Темп: %.1f°C",
-                this.volume, this.roomTemperature
+                "§aПомещение герметично. Объем: %d бл.",
+                this.volume
         ));
     }
 
