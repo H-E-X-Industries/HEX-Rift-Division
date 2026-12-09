@@ -115,6 +115,7 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     private final Vector3f scratchDir = new Vector3f();
     private final Vector3f scratchRight = new Vector3f();
     private final Vector3f scratchUp = new Vector3f();
+    private final Vector3f scratchAxis = new Vector3f();
 
     static {
         for (int i = 0; i < SIDES; i++) {
@@ -389,11 +390,36 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
         float cLen = Mth.sqrt(dAlong * dAlong + perpDist * perpDist);
         float cCone = cLen > 1.0e-4f ? Mth.clamp(dAlong / cLen, 0.0f, 1.0f) : 1.0f;
 
-        float coneWeight = 0.35f + 0.65f * smoothstep(0.99f, 0.82f, cCone);
+        float coneWeight = 0.55f + 0.45f * smoothstep(0.998f, 0.95f, cCone);
 
         PoseStack.Pose pose = poseStack.last();
         Matrix4f mat = pose.pose();
         int modeY = (startMode & 3) | ((endMode & 3) << 2);
+
+        // Pack pose-space unit beam axis into unused UV2 ([0, 32766] octahedral) for Path A oblique Fresnel compensation
+        int axisOctU = 16383;
+        int axisOctV = 16383;
+        if (useCustomShader) {
+            scratchAxis.set(dx, dy, dz);
+            pose.normal().transform(scratchAxis);
+            float axisLenSq = scratchAxis.lengthSquared();
+            if (axisLenSq > 1.0e-6f) {
+                scratchAxis.mul(1.0f / Mth.sqrt(axisLenSq));
+            } else {
+                scratchAxis.set(0.0f, 0.0f, 1.0f);
+            }
+            float invL1 = 1.0f / (Math.abs(scratchAxis.x) + Math.abs(scratchAxis.y) + Math.abs(scratchAxis.z));
+            float oxOct = scratchAxis.x * invL1;
+            float oyOct = scratchAxis.y * invL1;
+            if (scratchAxis.z < 0.0f) {
+                float tmpX = (1.0f - Math.abs(oyOct)) * (oxOct >= 0.0f ? 1.0f : -1.0f);
+                float tmpY = (1.0f - Math.abs(oxOct)) * (oyOct >= 0.0f ? 1.0f : -1.0f);
+                oxOct = tmpX;
+                oyOct = tmpY;
+            }
+            axisOctU = Mth.clamp(Math.round((oxOct * 0.5f + 0.5f) * 32766.0f), 0, 32766);
+            axisOctV = Mth.clamp(Math.round((oyOct * 0.5f + 0.5f) * 32766.0f), 0, 32766);
+        }
         float clampedStartR = Math.min(rStart, maxVisualRadius);
         int beamRByte = Mth.clamp(Math.round(beamR * 255.0f), 0, 255);
         int beamGByte = Mth.clamp(Math.round(beamG * 255.0f), 0, 255);
@@ -510,16 +536,16 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                         // Path A (analytical per-pixel GLSL) OR Path B glass continuation into open air/glass
                         emitBeamVertex(coneConsumer, pose, mat,
                                 startAx, startAy, startAz,
-                                cr, cg, cb, ca, uA, vStart, 0, modeY, nAx, nAy, nAz, useCustomShader);
+                                cr, cg, cb, ca, uA, vStart, 0, modeY, axisOctU, axisOctV, nAx, nAy, nAz, useCustomShader);
                         emitBeamVertex(coneConsumer, pose, mat,
                                 endAx, endAy, endAz,
-                                cr, cg, cb, ca, uA, vEnd, 0, modeY, nAx, nAy, nAz, useCustomShader);
+                                cr, cg, cb, ca, uA, vEnd, 0, modeY, axisOctU, axisOctV, nAx, nAy, nAz, useCustomShader);
                         emitBeamVertex(coneConsumer, pose, mat,
                                 endBx, endBy, endBz,
-                                cr, cg, cb, ca, uB, vEnd, 0, modeY, nBx, nBy, nBz, useCustomShader);
+                                cr, cg, cb, ca, uB, vEnd, 0, modeY, axisOctU, axisOctV, nBx, nBy, nBz, useCustomShader);
                         emitBeamVertex(coneConsumer, pose, mat,
                                 startBx, startBy, startBz,
-                                cr, cg, cb, ca, uB, vStart, 0, modeY, nBx, nBy, nBz, useCustomShader);
+                                cr, cg, cb, ca, uB, vStart, 0, modeY, axisOctU, axisOctV, nBx, nBy, nBz, useCustomShader);
                     } else {
                         // Path B (Iris/Photon): optional 30% near-lens start softening (t = 0..0.28) and/or wall end-feather (0.84..1.0)
                         float curAx = startAx, curAy = startAy, curAz = startAz;
@@ -658,7 +684,7 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                 float toDiscY = cy - camY;
                 float toDiscZ = cz - camZ;
                 float dCam = Mth.sqrt(toDiscX * toDiscX + toDiscY * toDiscY + toDiscZ * toDiscZ);
-                if (dCam < 0.25f) {
+                if (dCam < 0.20f) {
                     continue;
                 }
                 float signedCos = (toDiscX * dx + toDiscY * dy + toDiscZ * dz) / dCam;
@@ -672,7 +698,7 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                 float facingIntoLight = -signedCos;
                 float forwardBoost = 1.0f + 0.55f * smoothstep(0.75f, 0.98f, facingIntoLight);
 
-                float camDiscFade = smoothstep(0.25f, 1.05f, dCam);
+                float camDiscFade = smoothstep(0.20f, 0.85f, dCam);
                 if (camDiscFade <= 0.001f) {
                     continue;
                 }
@@ -713,16 +739,16 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
 
                 emitBeamVertex(discConsumer, pose, mat,
                         cx - rrx - uux, cy - rry - uuy, cz - rrz - uuz,
-                        cr, cg, cb, ca, 0.0f, 0.0f, 1, modeY, dx, dy, dz, useCustomShader);
+                        cr, cg, cb, ca, 0.0f, 0.0f, 1, modeY, axisOctU, axisOctV, dx, dy, dz, useCustomShader);
                 emitBeamVertex(discConsumer, pose, mat,
                         cx + rrx - uux, cy + rry - uuy, cz + rrz - uuz,
-                        cr, cg, cb, ca, 1.0f, 0.0f, 1, modeY, dx, dy, dz, useCustomShader);
+                        cr, cg, cb, ca, 1.0f, 0.0f, 1, modeY, axisOctU, axisOctV, dx, dy, dz, useCustomShader);
                 emitBeamVertex(discConsumer, pose, mat,
                         cx + rrx + uux, cy + rry + uuy, cz + rrz + uuz,
-                        cr, cg, cb, ca, 1.0f, 1.0f, 1, modeY, dx, dy, dz, useCustomShader);
+                        cr, cg, cb, ca, 1.0f, 1.0f, 1, modeY, axisOctU, axisOctV, dx, dy, dz, useCustomShader);
                 emitBeamVertex(discConsumer, pose, mat,
                         cx - rrx + uux, cy - rry + uuy, cz - rrz + uuz,
-                        cr, cg, cb, ca, 0.0f, 1.0f, 1, modeY, dx, dy, dz, useCustomShader);
+                        cr, cg, cb, ca, 0.0f, 1.0f, 1, modeY, axisOctU, axisOctV, dx, dy, dz, useCustomShader);
             }
         }
     }
@@ -789,13 +815,22 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                                        int r, int g, int b, int a,
                                        float u, float v, int modeX, int modeY,
                                        float nx, float ny, float nz, boolean useCustomShader) {
+        emitBeamVertex(consumer, pose, mat, x, y, z, r, g, b, a, u, v, modeX, modeY, 16383, 16383, nx, ny, nz, useCustomShader);
+    }
+
+    private static void emitBeamVertex(VertexConsumer consumer, PoseStack.Pose pose, Matrix4f mat,
+                                       float x, float y, float z,
+                                       int r, int g, int b, int a,
+                                       float u, float v, int modeX, int modeY,
+                                       int uv2U, int uv2V,
+                                       float nx, float ny, float nz, boolean useCustomShader) {
         if (useCustomShader) {
-            // Path A (trd:floodlight_beam): UV1 carries flat ivec2 vMode = (modeX, modeY)
+            // Path A (trd:floodlight_beam): UV1 carries flat ivec2 vMode = (modeX, modeY); UV2 carries octahedral beam axis
             consumer.addVertex(mat, x, y, z)
                     .setColor(r, g, b, a)
                     .setUv(u, v)
                     .setUv1(modeX, modeY)
-                    .setLight(LightTexture.FULL_BRIGHT)
+                    .setUv2(uv2U, uv2V)
                     .setNormal(pose, nx, ny, nz);
         } else {
             // Path B (Iris/Photon fallback): standard NO_OVERLAY + FULL_BRIGHT

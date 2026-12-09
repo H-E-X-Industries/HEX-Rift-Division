@@ -4,21 +4,28 @@ import com.trd.block.basic.ModBlocks;
 import com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity;
 import com.trd.block.entity.industrial.lighting.SocketBlockEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -36,8 +43,9 @@ import java.util.WeakHashMap;
  * Self-verifies via scheduled and random ticks using a ref-counted parent map (plus a fast
  * loaded-chunk BlockEntity fallback after world reloads) so orphan "ghost lights" cannot persist.
  */
-public class LampLightBlock extends Block {
+public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
     public static final IntegerProperty LEVEL = IntegerProperty.create("level", 1, 15);
+    public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     public static final int MAX_VERIFY_RADIUS = 14;
 
     // Per-dimension reference table: lightPos -> (parentSocketPos -> requestedLightLevel)
@@ -46,12 +54,28 @@ public class LampLightBlock extends Block {
 
     public LampLightBlock(Properties properties) {
         super(properties);
-        this.registerDefaultState(this.stateDefinition.any().setValue(LEVEL, 15));
+        this.registerDefaultState(this.stateDefinition.any()
+                .setValue(LEVEL, 15)
+                .setValue(WATERLOGGED, false));
     }
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(LEVEL);
+        builder.add(LEVEL, WATERLOGGED);
+    }
+
+    @Override
+    public FluidState getFluidState(BlockState state) {
+        return state.getValue(WATERLOGGED) ? Fluids.WATER.getSource(false) : super.getFluidState(state);
+    }
+
+    @Override
+    protected BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
+                                     LevelAccessor level, BlockPos currentPos, BlockPos neighborPos) {
+        if (state.getValue(WATERLOGGED)) {
+            level.scheduleTick(currentPos, Fluids.WATER, Fluids.WATER.getTickDelay(level));
+        }
+        return super.updateShape(state, direction, neighborState, level, currentPos, neighborPos);
     }
 
     @Override
@@ -80,6 +104,16 @@ public class LampLightBlock extends Block {
     }
 
     @Override
+    protected int getLightBlock(BlockState state, BlockGetter level, BlockPos pos) {
+        return 0;
+    }
+
+    @Override
+    protected boolean useShapeForLightOcclusion(BlockState state) {
+        return false;
+    }
+
+    @Override
     public float getShadeBrightness(BlockState state, BlockGetter level, BlockPos pos) {
         return 1.0f;
     }
@@ -91,7 +125,8 @@ public class LampLightBlock extends Block {
 
     @Override
     public boolean canBeReplaced(BlockState state, Fluid fluid) {
-        return true;
+        // Waterlogged nodes preserve their water source intact; dry air nodes yield cleanly to flowing fluids
+        return !state.getValue(WATERLOGGED);
     }
 
     @Override
@@ -176,15 +211,23 @@ public class LampLightBlock extends Block {
         // Short-circuit redundant setBlock on overlapping ovals so light engine & chunk mesher stay idle
         if (existing.is(ModBlocks.LAMP_LIGHT.get())) {
             int existingLevel = existing.getValue(LEVEL);
-            if (existingLevel == bestLevel) {
+            boolean expectedWater = existing.getFluidState().getType() == Fluids.WATER;
+            if (existingLevel == bestLevel && existing.getValue(WATERLOGGED) == expectedWater) {
                 return true;
             }
-            level.setBlock(lightPos, existing.setValue(LEVEL, bestLevel), Block.UPDATE_CLIENTS);
+            level.setBlock(
+                    lightPos,
+                    existing.setValue(LEVEL, bestLevel).setValue(WATERLOGGED, expectedWater),
+                    Block.UPDATE_ALL
+            );
             return true;
         }
 
-        BlockState desired = ModBlocks.LAMP_LIGHT.get().defaultBlockState().setValue(LEVEL, bestLevel);
-        level.setBlock(lightPos, desired, Block.UPDATE_CLIENTS);
+        boolean waterlogged = existing.getFluidState().getType() == Fluids.WATER;
+        BlockState desired = ModBlocks.LAMP_LIGHT.get().defaultBlockState()
+                .setValue(LEVEL, bestLevel)
+                .setValue(WATERLOGGED, waterlogged);
+        level.setBlock(lightPos, desired, Block.UPDATE_ALL);
         return true;
     }
 
@@ -234,9 +277,12 @@ public class LampLightBlock extends Block {
         }
 
         if (remainingBestLevel <= 0) {
-            level.setBlock(lightPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            BlockState restored = current.getValue(WATERLOGGED)
+                    ? Blocks.WATER.defaultBlockState()
+                    : Blocks.AIR.defaultBlockState();
+            level.setBlock(lightPos, restored, Block.UPDATE_ALL);
         } else if (current.getValue(LEVEL) != remainingBestLevel) {
-            level.setBlock(lightPos, current.setValue(LEVEL, remainingBestLevel), Block.UPDATE_CLIENTS);
+            level.setBlock(lightPos, current.setValue(LEVEL, remainingBestLevel), Block.UPDATE_ALL);
         }
     }
 
@@ -326,12 +372,15 @@ public class LampLightBlock extends Block {
         }
 
         if (validBestLevel <= 0 && !hasUnloadedOwner) {
-            level.setBlock(lightPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            BlockState restored = state.getValue(WATERLOGGED)
+                    ? Blocks.WATER.defaultBlockState()
+                    : Blocks.AIR.defaultBlockState();
+            level.setBlock(lightPos, restored, Block.UPDATE_ALL);
             return;
         }
 
         if (validBestLevel > 0 && state.getValue(LEVEL) != validBestLevel) {
-            level.setBlock(lightPos, state.setValue(LEVEL, validBestLevel), Block.UPDATE_CLIENTS);
+            level.setBlock(lightPos, state.setValue(LEVEL, validBestLevel), Block.UPDATE_ALL);
         }
         // Healthy owned light block: never re-schedule recurring per-block verification ticks!
     }

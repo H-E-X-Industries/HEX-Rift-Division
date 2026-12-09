@@ -195,8 +195,13 @@ public final class LampOpticsHelper {
         BlockState state = resolveOpticalState(level, pos, rawState);
         Block block = state.getBlock();
 
-        // Air & light blocks pass completely unobstructed
+        // Air & light blocks pass completely unobstructed — preserve water optics on waterlogged light nodes
+        // so underwater rays never trigger false Water -> Air Snell exit / TIR oscillation on their own light blocks!
         if (state.isAir() || state.is(Blocks.LIGHT) || block instanceof LampLightBlock) {
+            FluidState lightFluid = state.getFluidState();
+            if (lightFluid.is(Fluids.WATER) || lightFluid.is(Fluids.FLOWING_WATER)) {
+                return OpticalClass.REFRACTIVE_WATER;
+            }
             return OpticalClass.OPEN_AIR;
         }
 
