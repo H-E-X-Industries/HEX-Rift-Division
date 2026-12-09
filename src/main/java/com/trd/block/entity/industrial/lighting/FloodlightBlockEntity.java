@@ -3,6 +3,7 @@ package com.trd.block.entity.industrial.lighting;
 import com.trd.api.industiral.energy.EnergyNetworkManager;
 import com.trd.api.industiral.energy.IEnergyConnector;
 import com.trd.api.industiral.energy.IEnergyReceiver;
+import com.trd.block.basic.ModBlocks;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.lighting.LampOpticsHelper.OpticalClass;
@@ -31,9 +32,13 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Industrial swiveling searchlight block entity with geometric-optics beam propagation.
@@ -54,6 +59,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     public static final float MAX_YAW_SPEED = 6.0f;   // degrees per tick
     public static final float MAX_PITCH_SPEED = 5.0f; // degrees per tick
+    public static final float MIN_LOCAL_PITCH = -75.0f;
+    public static final float MAX_LOCAL_PITCH = 90.0f;
 
     // Shared Floodlight 2.0 geometry constants (single source of truth for BE optics & BER renderer)
     public static final float DRUM_PIVOT_Y = 0.6200f;
@@ -100,7 +107,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private static final float REFRACTIVE_INDEX_AIR = 1.00f;
     private static final float REFRACTIVE_INDEX_WATER = 1.33f;
     private static final float REFRACTIVE_INDEX_ICE = 1.31f;
-    private static final double WATER_ABSORPTION_COEFF = 0.085; // Beer-Lambert alpha per block in water
+    private static final double WATER_ABSORPTION_COEFF = 0.085; // Beer-Lambert alpha per block in water (visual bounce energy)
+    private static final double WATER_LIGHT_ABSORPTION = 0.002; // Gentle underwater illumination decay (keeps seabed lit across throw)
     private static final double ICE_ABSORPTION_COEFF = 0.140;   // Beer-Lambert alpha per block in clear ice
 
     private static final float[] SECTOR_COS = new float[SECTOR_COUNT];
@@ -116,7 +124,13 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     private long energyStored = 0L;
 
-    // Tracks currently placed LightBlock positions -> last written level for zero-flicker diff-only updates
+    // Tracks currently placed LightBlock positions -> last written level (or PENDING_REMOVAL if chunk unloaded)
+    private static final int PENDING_REMOVAL = -2;
+    private static final Map<ServerLevel, Map<BlockPos, Map<BlockPos, Integer>>> ACTIVE_LIGHT_OWNERS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<ServerLevel, Set<BlockPos>> DEFERRED_ORPHAN_REMOVALS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private final Map<BlockPos, Integer> activeLightLevels = new HashMap<>(64);
     private int currentLightLevel = 0;
     private float beamDistance = 50.0f;
@@ -251,6 +265,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private final Vector3f scratchVec = new Vector3f();
     private final Vector3f scratchReflRight = new Vector3f();
     private final Vector3f scratchReflUp = new Vector3f();
+    private final Quaternionf scratchAimQuat = new Quaternionf();
+    private final Vector3f scratchAimVec = new Vector3f();
+    private final float[] scratchAimAngles = new float[2];
     private final float[] prevSectorSnapshot = new float[SECTOR_COUNT];
     private final BeamSegment[] prevSegmentSnapshot = new BeamSegment[MAX_BEAM_SEGMENTS];
     private final float[] scratchTintRgb = new float[3];
@@ -261,6 +278,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private double scratchNextOx, scratchNextOy, scratchNextOz;
     private double scratchNextDx, scratchNextDy, scratchNextDz;
     private float scratchNextEnergy = 0.0f;
+    private float scratchNextLightEnergy = 0.0f;
     private float scratchNextR = DEFAULT_BEAM_R, scratchNextG = DEFAULT_BEAM_G, scratchNextB = DEFAULT_BEAM_B;
     private boolean scratchNextIsTinted = false;
     private int scratchSkipGlassX = Integer.MIN_VALUE, scratchSkipGlassY = Integer.MIN_VALUE, scratchSkipGlassZ = Integer.MIN_VALUE;
@@ -268,6 +286,13 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     public FloodlightBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.FLOODLIGHT_BE.get(), pos, state);
+        if (state.hasProperty(FloodlightBlock.MOUNT_FACE)
+                && state.getValue(FloodlightBlock.MOUNT_FACE).getAxis().isHorizontal()) {
+            // Freshly placed wall floodlights default to pointing straight out from the wall (world pitch 0°)
+            this.pitch = MAX_LOCAL_PITCH;
+            this.prevPitch = MAX_LOCAL_PITCH;
+            this.targetPitch = MAX_LOCAL_PITCH;
+        }
         Arrays.fill(this.sectorDistances, (float) MAX_DISTANCE);
         for (int i = 0; i < MAX_BEAM_SEGMENTS; i++) {
             this.beamSegments[i] = new BeamSegment();
@@ -308,6 +333,64 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     }
 
     /**
+     * Converts mount-local gimbal angles {@code (localYawDeg, localPitchDeg)} into the canonical unit
+     * mount-local forward vector matching {@code rotateY(180° - yaw) * rotateX(pitch) * (0, 0, -1)}.
+     */
+    public static Vector3f localAnglesToLocalDirection(float localYawDeg, float localPitchDeg, Vector3f outLocalDir) {
+        float yawRad = (float) Math.toRadians(localYawDeg);
+        float pitchRad = (float) Math.toRadians(localPitchDeg);
+        float cosPitch = Mth.cos(pitchRad);
+        outLocalDir.set(
+                -Mth.sin(yawRad) * cosPitch,
+                Mth.sin(pitchRad),
+                Mth.cos(yawRad) * cosPitch
+        );
+        return outLocalDir;
+    }
+
+    /**
+     * Exact inverse of {@link #getBeamDirection}: transforms a world-space look/aim vector into the
+     * mount-local coordinate frame via {@code Q_mount.conjugate()} and extracts {@code [localYawDeg, localPitchDeg]}
+     * with the exact same sign convention used by {@link #composeDrumQuaternion} and
+     * {@link com.trd.client.render.ber.FloodlightBlockEntityRenderer}.
+     */
+    public static void worldDirectionToLocalAngles(Direction mountFace,
+                                                   double worldDx, double worldDy, double worldDz,
+                                                   float fallbackLocalYaw,
+                                                   Quaternionf scratchQuat, Vector3f scratchLocal,
+                                                   float[] outYawPitch) {
+        double lenSq = worldDx * worldDx + worldDy * worldDy + worldDz * worldDz;
+        if (lenSq < 1.0e-10) {
+            outYawPitch[0] = Mth.wrapDegrees(fallbackLocalYaw);
+            outYawPitch[1] = 0.0f;
+            return;
+        }
+        double invLen = 1.0 / Math.sqrt(lenSq);
+        scratchLocal.set(
+                (float) (worldDx * invLen),
+                (float) (worldDy * invLen),
+                (float) (worldDz * invLen)
+        );
+
+        // Exact inverse mount rotation: localVec = Q_mount^-1 * worldVec = Q_mount.conjugate() * worldVec
+        composeMountQuaternion(mountFace, scratchQuat).conjugate();
+        scratchQuat.transform(scratchLocal);
+
+        float lx = scratchLocal.x;
+        float ly = Mth.clamp(scratchLocal.y, -1.0f, 1.0f);
+        float lz = scratchLocal.z;
+
+        float localPitch = Mth.clamp((float) Math.toDegrees(Math.asin(ly)), MIN_LOCAL_PITCH, MAX_LOCAL_PITCH);
+        float horizLenSq = lx * lx + lz * lz;
+        float localYaw = (horizLenSq > 1.0e-6f)
+                ? Mth.wrapDegrees((float) Math.toDegrees(Math.atan2(-lx, lz)))
+                : Mth.wrapDegrees(fallbackLocalYaw);
+
+        outYawPitch[0] = localYaw;
+        outYawPitch[1] = localPitch;
+    }
+
+    /**
      * Shared deterministic helper: writes the world-space beam lens aperture origin into {@code outOrigin}.
      */
     public static Vector3f getBeamOrigin(BlockPos pos, Direction mountFace, float yawDeg, float pitchDeg,
@@ -333,8 +416,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
      */
     public static Vector3f getBeamDirection(Direction mountFace, float yawDeg, float pitchDeg,
                                             Quaternionf scratchQuat, Vector3f outDir) {
-        composeDrumQuaternion(mountFace, yawDeg, pitchDeg, scratchQuat);
-        outDir.set(0.0f, 0.0f, -1.0f);
+        composeMountQuaternion(mountFace, scratchQuat);
+        localAnglesToLocalDirection(yawDeg, pitchDeg, outDir);
         scratchQuat.transform(outDir);
         outDir.normalize();
         return outDir;
@@ -382,12 +465,37 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     public void setTargetOrientation(float targetYaw, float targetPitch) {
         this.targetYaw = Mth.wrapDegrees(targetYaw);
-        this.targetPitch = Mth.clamp(targetPitch, -75.0f, 90.0f);
+        this.targetPitch = Mth.clamp(targetPitch, MIN_LOCAL_PITCH, MAX_LOCAL_PITCH);
         this.raycastDirty = true;
         setChanged();
         if (level != null && !level.isClientSide) {
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
         }
+    }
+
+    /**
+     * Aims this floodlight along a world-space direction vector on ANY of the 6 mounting faces
+     * by converting {@code (worldDx, worldDy, worldDz)} through {@code Q_mount.conjugate()} into
+     * mount-local {@code (targetYaw, targetPitch)}.
+     */
+    public void setTargetWorldDirection(Direction mountFace,
+                                        double worldDx, double worldDy, double worldDz,
+                                        float fallbackLocalYaw) {
+        worldDirectionToLocalAngles(
+                mountFace,
+                worldDx, worldDy, worldDz,
+                fallbackLocalYaw,
+                scratchAimQuat, scratchAimVec, scratchAimAngles
+        );
+        setTargetOrientation(scratchAimAngles[0], scratchAimAngles[1]);
+    }
+
+    /**
+     * Writes the achieved unit world-space target direction (after mount-local pitch clamping)
+     * into the internal scratch vector and returns it without allocating.
+     */
+    public Vector3f getTargetWorldDirection(Direction mountFace) {
+        return getBeamDirection(mountFace, this.targetYaw, this.targetPitch, scratchAimQuat, scratchAimVec);
     }
 
     public void tickRotation() {
@@ -495,16 +603,19 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 || Math.abs(this.pitch - this.lastRaycastPitch) > 2.0f;
 
         if (shouldBeLit) {
+            boolean finishedRotating = (this.yaw == this.targetYaw && this.yaw != this.lastRaycastYaw)
+                    || (this.pitch == this.targetPitch && this.pitch != this.lastRaycastPitch);
             boolean staggeredTick = ((level.getGameTime() + (pos.hashCode() & 0x7FFFFFFF)) % OPTICS_REVALIDATE_INTERVAL) == 0L;
-            if (this.raycastDirty || rotChanged || staggeredTick) {
+            if (this.raycastDirty || rotChanged || finishedRotating || staggeredTick) {
                 this.raycastDirty = false;
                 this.lastRaycastYaw = this.yaw;
                 this.lastRaycastPitch = this.pitch;
                 updateBeamOptics(level, pos, state);
             }
         } else {
-            cleanupAllLightBlocks(level);
+            cleanupAllLightBlocks(level, false);
         }
+        drainDeferredOrphanRemovals(level);
 
         if (lightLevelChanged || Math.abs(this.prevYaw - this.yaw) > 0.05f || Math.abs(this.prevPitch - this.pitch) > 0.05f) {
             level.sendBlockUpdated(pos, state, state, Block.UPDATE_CLIENTS);
@@ -545,31 +656,62 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             }
         }
 
-        // Strict Math.max merge of center-ray Snell-refracted (water/clear-ice) and verified impact nodes
-        // (exact voxel only — NEVER blind +Y jumps over 1-block walls or roofs!)
+        // Strict Math.max merge of verified impact nodes strictly along the traced beam path:
+        // exact voxel first, stepping at most 1 block back along -beamDir if blocked by kelp/seagrass (NEVER off-axis!)
         for (Map.Entry<Long, Integer> entry : scratchSecondaryLights.entrySet()) {
             int lvl = Mth.clamp(Math.round(entry.getValue() * warmupRatio), 1, 15);
-            BlockPos bp = BlockPos.of(entry.getKey());
-            tryMergeOpenLight(level, pos, bp.getX(), bp.getY(), bp.getZ(), lvl);
+            long packed = entry.getKey();
+            int sx = BlockPos.getX(packed);
+            int sy = BlockPos.getY(packed);
+            int sz = BlockPos.getZ(packed);
+            if (!tryMergeOpenLight(level, pos, sx, sy, sz, lvl)) {
+                scratchPos.set(sx, sy, sz);
+                if (level.isLoaded(scratchPos)) {
+                    BlockState occState = LampOpticsHelper.resolveOpticalState(level, scratchPos, level.getBlockState(scratchPos));
+                    if (classifyOpticalBlock(level, scratchPos, occState) == OpticalClass.REFRACTIVE_WATER) {
+                        int backX = Mth.floor((sx + 0.5) - scratchForward.x);
+                        int backY = Mth.floor((sy + 0.5) - scratchForward.y);
+                        int backZ = Mth.floor((sz + 0.5) - scratchForward.z);
+                        if (backX != sx || backY != sy || backZ != sz) {
+                            tryMergeOpenLight(level, pos, backX, backY, backZ, lvl);
+                        }
+                    }
+                }
+            }
         }
 
-        // Zero-flicker diff-only world reconciliation: only touch blocks added, removed, or whose level changed!
+        // Zero-flicker diff-only world reconciliation with ref-counted ownership & unloaded-chunk safety:
+        // 1. Remove every tracked BlockPos absent from the new desired set BEFORE updating active positions.
+        //    If a distant light's chunk is currently unloaded, keep it marked PENDING_REMOVAL so it can NEVER orphan!
         Iterator<Map.Entry<BlockPos, Integer>> it = activeLightLevels.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<BlockPos, Integer> placed = it.next();
-            if (!scratchDesiredLights.containsKey(placed.getKey())) {
-                removeLightAt(level, placed.getKey());
-                it.remove();
+            BlockPos oldPos = placed.getKey();
+            if (!scratchDesiredLights.containsKey(oldPos)) {
+                if (releaseLightBlock(level, oldPos, pos, true)) {
+                    it.remove();
+                } else {
+                    placed.setValue(PENDING_REMOVAL);
+                }
             }
         }
+        // 2. Claim & place/update every desired BlockPos, checking (pos, LEVEL, WATERLOGGED) for zero steady-state writes
         for (Map.Entry<BlockPos, Integer> entry : scratchDesiredLights.entrySet()) {
             BlockPos targetPos = entry.getKey();
             int desiredLvl = entry.getValue();
             Integer prevLvl = activeLightLevels.get(targetPos);
-            if (prevLvl == null || prevLvl.intValue() != desiredLvl) {
-                if (placeOrUpdateLight(level, targetPos, desiredLvl)) {
-                    activeLightLevels.put(targetPos, desiredLvl);
+            boolean needsWrite = (prevLvl == null || prevLvl.intValue() != desiredLvl);
+            if (!needsWrite && level.isLoaded(targetPos)) {
+                BlockState cur = level.getBlockState(targetPos);
+                boolean expectedWater = cur.getFluidState().getType() == Fluids.WATER;
+                if (!cur.is(Blocks.LIGHT)
+                        || cur.getValue(LightBlock.LEVEL) < desiredLvl
+                        || cur.getValue(BlockStateProperties.WATERLOGGED) != expectedWater) {
+                    needsWrite = true;
                 }
+            }
+            if (needsWrite && claimLightBlock(level, targetPos, pos, desiredLvl)) {
+                activeLightLevels.put(targetPos, desiredLvl);
             }
         }
         setChanged();
@@ -657,6 +799,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         double curOx = originX, curOy = originY, curOz = originZ;
         double curDx = fwdX, curDy = fwdY, curDz = fwdZ;
         float curEnergy = 1.0f;
+        float curLightEnergy = 1.0f;
         float curTraveled = 0.0f;
         float curR = DEFAULT_BEAM_R, curG = DEFAULT_BEAM_G, curB = DEFAULT_BEAM_B;
         boolean curIsTinted = false;
@@ -688,15 +831,16 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             BeamSegment seg = this.beamSegments[this.beamSegmentCount];
             boolean canEmitMore = (this.beamSegmentCount + 1 < MAX_BEAM_SEGMENTS);
 
+            boolean collectPrimaryLight = collectLights && (bounceCount == 0);
             float exactDist = traceBeamSegment(
                     level, pos,
                     curOx, curOy, curOz,
                     curDx, curDy, curDz,
-                    segMaxDist, curEnergy, curTraveled,
+                    segMaxDist, curEnergy, curLightEnergy, curTraveled,
                     curR, curG, curB, curIsTinted,
                     curStartRadius, curConeTan, curMaxVisualRadius,
                     curStartsAtLens, curStartsAtGlass,
-                    bounceCount, glassSplitCount, canEmitMore,
+                    bounceCount, glassSplitCount, canEmitMore, collectPrimaryLight,
                     skipGlassX, skipGlassY, skipGlassZ,
                     seg
             );
@@ -720,6 +864,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 curOy = this.scratchNextOy;
                 curOz = this.scratchNextOz;
                 curEnergy = this.scratchNextEnergy;
+                curLightEnergy = this.scratchNextLightEnergy;
                 curR = this.scratchNextR;
                 curG = this.scratchNextG;
                 curB = this.scratchNextB;
@@ -787,17 +932,13 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             float initialN = (startFluid.is(Fluids.WATER) || startFluid.is(Fluids.FLOWING_WATER))
                     ? REFRACTIVE_INDEX_WATER : REFRACTIVE_INDEX_AIR;
 
-            float opticalCenterDist = traceOpticalRay(
+            traceOpticalRay(
                     level, pos,
                     originX, originY, originZ,
                     fwdX, fwdY, fwdZ,
                     1.0f, 0.20f, 0.0f, Math.max(0.1f, this.centerDistance), 0, initialN,
                     0, true
             );
-            if (opticalCenterDist < this.centerDistance && !primaryLegHitWall) {
-                this.centerDistance = opticalCenterDist;
-                this.beamDistance = opticalCenterDist;
-            }
 
             // Symmetric 8 outer cone rays strictly bounded by centerDistance (used only for occluded lateral width)
             for (int k = 0; k < SECTOR_COUNT; k++) {
@@ -852,16 +993,18 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private float traceBeamSegment(Level level, BlockPos selfPos,
                                    double ox, double oy, double oz,
                                    double dx, double dy, double dz,
-                                   float maxSegDist, float startEnergy, float traveledBefore,
+                                   float maxSegDist, float startEnergy, float startLightEnergy, float traveledBefore,
                                    float r, float g, float b, boolean isTinted,
                                    float startRadius, float coneTan, float maxVisualRadius,
                                    boolean startsAtLens, boolean startsAtGlass,
                                    int bounceIndex, int glassSplitCount, boolean canEmitMore,
+                                   boolean collectPrimaryLight,
                                    int skipGlassX, int skipGlassY, int skipGlassZ,
                                    BeamSegment outSeg) {
         outSeg.clear();
         this.scratchNextKind = NEXT_NONE;
         this.scratchNextEnergy = 0.0f;
+        this.scratchNextLightEnergy = 0.0f;
 
         if (maxSegDist <= 0.05f || startEnergy < 0.04f) {
             return 0.0f;
@@ -904,6 +1047,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         double tCur = 0.0;
         int enterNx = 0, enterNy = 0, enterNz = 0;
         float curEnergy = startEnergy;
+        float curLightEnergy = startLightEnergy;
         int selfX = selfPos.getX(), selfY = selfPos.getY(), selfZ = selfPos.getZ();
 
         for (int step = 0; step < 96 && tCur < maxSegDist; step++) {
@@ -966,8 +1110,12 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                                 glassArgb, r, g, b, isTinted, this.scratchTintRgb);
                         float trans = isPane ? GLASS_PANE_TRANSMISSION : GLASS_BLOCK_TRANSMISSION;
                         float nextEnergy = curEnergy * trans * ndAtten;
+                        float nextLightEnergy = curLightEnergy * trans * ndAtten;
 
                         if (glassSplitCount < MAX_GLASS_SPLITS && canEmitMore) {
+                            if (collectPrimaryLight && hitDist > tCur) {
+                                recordPrimaryRayProgress(0, traveledBefore + tCur, traveledBefore + hitDist, curLightEnergy);
+                            }
                             outSeg.distance = (float) hitDist;
                             outSeg.endsAtGlass = true;
                             outSeg.hitWall = false;
@@ -980,6 +1128,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                             this.scratchNextDy = dy;
                             this.scratchNextDz = dz;
                             this.scratchNextEnergy = nextEnergy;
+                            this.scratchNextLightEnergy = nextLightEnergy;
                             this.scratchNextR = this.scratchTintRgb[0];
                             this.scratchNextG = this.scratchTintRgb[1];
                             this.scratchNextB = this.scratchTintRgb[2];
@@ -991,6 +1140,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                         } else {
                             // Glass split budget reached: still transmit cleanly without blocking
                             curEnergy = nextEnergy;
+                            curLightEnergy = nextLightEnergy;
                         }
                     }
                 } else if (matClass == OpticalClass.HARD_BLOCKER || matClass == OpticalClass.SOLID_OPAQUE) {
@@ -1041,6 +1191,10 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     }
 
                     if (hitSolid) {
+                        if (collectPrimaryLight && hitDist > 0.05) {
+                            recordPrimaryRayProgress(0, traveledBefore + tCur,
+                                    traveledBefore + Math.max(tCur, hitDist - 0.15), curLightEnergy);
+                        }
                         outSeg.distance = (float) hitDist;
                         outSeg.hitWall = true;
                         outSeg.endsAtGlass = false;
@@ -1085,8 +1239,11 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     }
                 } else if (matClass == OpticalClass.REFRACTIVE_WATER && voxelLen > 0.0) {
                     curEnergy *= (float) Math.exp(-WATER_ABSORPTION_COEFF * voxelLen);
+                    curLightEnergy *= (float) Math.exp(-WATER_LIGHT_ABSORPTION * voxelLen);
                 } else if (matClass == OpticalClass.REFRACTIVE_CLEAR_ICE && voxelLen > 0.0) {
-                    curEnergy *= (float) Math.exp(-ICE_ABSORPTION_COEFF * voxelLen);
+                    float iceTrans = (float) Math.exp(-ICE_ABSORPTION_COEFF * voxelLen);
+                    curEnergy *= iceTrans;
+                    curLightEnergy *= iceTrans;
                 } else if (matClass == OpticalClass.TRANSPARENT) {
                     VoxelShape shape = bs.getShape(level, scratchPos);
                     if (!shape.isEmpty()) {
@@ -1098,10 +1255,16 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                                 scratchPos
                         );
                         if (hit != null) {
-                            curEnergy *= getTransparentTransmittance(bs);
+                            float trans = getTransparentTransmittance(bs);
+                            curEnergy *= trans;
+                            curLightEnergy *= trans;
                         }
                     }
                 }
+            }
+
+            if (collectPrimaryLight) {
+                recordPrimaryRayProgress(0, traveledBefore + tCur, traveledBefore + tNext, curLightEnergy);
             }
 
             if (tNext >= maxSegDist - 1.0e-5) {
@@ -1315,16 +1478,18 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         double fwdZ = scratchForward.z;
 
         // 1. Center optical axis (ray 0): full brightness LEVEL 15 across first 60%, monotonic taper 15 -> 1 across final 40%
+        //    (underwater voxels use dedicated 11 -> 15 ramp & seabed projection without collapsing to level 3-5)
         float centerMaxT = Math.min((float) MAX_DISTANCE, this.centerDistance - 0.15f);
         if (centerMaxT >= 0.75f) {
             float t = Math.min(1.5f, centerMaxT);
             while (true) {
                 float energy = samplePrimaryRayEnergy(0, t);
-                int lvl = computeRayLightLevel(t, energy, false, warmupRatio);
+                double cx = originX + fwdX * t;
+                double cy = originY + fwdY * t;
+                double cz = originZ + fwdZ * t;
+                boolean inWater = isWaterVoxel(level, Mth.floor(cx), Mth.floor(cy), Mth.floor(cz));
+                int lvl = computeRayLightLevel(t, energy, false, inWater, false, warmupRatio);
                 if (lvl > 0) {
-                    double cx = originX + fwdX * t;
-                    double cy = originY + fwdY * t;
-                    double cz = originZ + fwdZ * t;
                     putDesiredLightWithFloorProjection(
                             level, selfPos,
                             cx, cy, cz,
@@ -1336,6 +1501,37 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     break;
                 }
                 t = Math.min(centerMaxT, t + LIGHT_SAMPLE_STEP);
+            }
+        }
+
+        // Strong LEVEL 15 underwater seabed/rock impact illumination strictly at the traced impact voxel
+        // (stepping at most 1 block back along -beamDir if blocked by kelp/seagrass — NEVER off-axis!)
+        if (this.centerHitWall && this.centerDistance >= 0.45f) {
+            double hitX = originX + fwdX * this.centerDistance + this.centerHitNx * 0.15;
+            double hitY = originY + fwdY * this.centerDistance + this.centerHitNy * 0.15;
+            double hitZ = originZ + fwdZ * this.centerDistance + this.centerHitNz * 0.15;
+            double backT = Math.max(0.25, this.centerDistance - 0.85);
+            double backX = originX + fwdX * backT;
+            double backY = originY + fwdY * backT;
+            double backZ = originZ + fwdZ * backT;
+
+            boolean impactInWater = isWaterVoxel(level, Mth.floor(hitX), Mth.floor(hitY), Mth.floor(hitZ))
+                    || isWaterVoxel(level, Mth.floor(backX), Mth.floor(backY), Mth.floor(backZ));
+            if (impactInWater) {
+                float impactEnergy = samplePrimaryRayEnergy(0, Math.max(0.0f, this.centerDistance - 0.25f));
+                int impactLvl = computeRayLightLevel(this.centerDistance, impactEnergy, false, true, true, warmupRatio);
+                if (impactLvl > 0) {
+                    double spineT = Math.max(0.15, this.centerDistance - 0.50);
+                    double spX = originX + fwdX * spineT;
+                    double spY = originY + fwdY * spineT;
+                    double spZ = originZ + fwdZ * spineT;
+                    putDesiredLightWithFallback(
+                            level, selfPos,
+                            spX, spY, spZ,
+                            hitX, hitY, hitZ,
+                            fwdX, fwdY, fwdZ, impactLvl
+                    );
+                }
             }
         }
 
@@ -1372,14 +1568,15 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             float t = Math.min(1.5f, rayMaxT);
             while (true) {
                 float energy = Math.min(samplePrimaryRayEnergy(0, t), samplePrimaryRayEnergy(k + 1, t));
-                int lvl = computeRayLightLevel(t, energy, true, warmupRatio);
+                double wx = rx + rdx * t;
+                double wy = ry + rdy * t;
+                double wz = rz + rdz * t;
+                boolean inWater = isWaterVoxel(level, Mth.floor(wx), Mth.floor(wy), Mth.floor(wz));
+                int lvl = computeRayLightLevel(t, energy, true, inWater, false, warmupRatio);
                 if (lvl >= 4) {
                     double cx = originX + fwdX * t;
                     double cy = originY + fwdY * t;
                     double cz = originZ + fwdZ * t;
-                    double wx = rx + rdx * t;
-                    double wy = ry + rdy * t;
-                    double wz = rz + rdz * t;
 
                     float rCone = LENS_APERTURE_RADIUS + t * CONE_DIVERGENCE_TAN;
                     if (rCone > 2.20f) {
@@ -1511,7 +1708,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                         }
                     }
                 } else if (cls == OpticalClass.REFRACTIVE_WATER && voxelLen > 0.0) {
-                    segEnergy *= (float) Math.exp(-WATER_ABSORPTION_COEFF * voxelLen);
+                    segEnergy *= (float) Math.exp(-WATER_LIGHT_ABSORPTION * voxelLen);
                 } else if (cls == OpticalClass.REFRACTIVE_CLEAR_ICE && voxelLen > 0.0) {
                     segEnergy *= (float) Math.exp(-ICE_ABSORPTION_COEFF * voxelLen);
                 } else if (cls == OpticalClass.TRANSPARENT && !skipStartGlassAtten) {
@@ -1531,11 +1728,12 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 }
 
                 // Deposit reflected spine + occluded lateral/floor lights strictly inside this verified open segment
+                boolean segVoxelInWater = (cls == OpticalClass.REFRACTIVE_WATER);
                 while (nextSampleT <= tNext + 1.0e-4 && nextSampleT <= maxLightT + 1.0e-4) {
                     if (nextSampleT >= tCur - 1.0e-4) {
                         double st = Math.min(nextSampleT, maxLightT);
                         float totalDist = seg.traveledBefore + (float) st;
-                        int lvl = computeRayLightLevel(totalDist, segEnergy, false, warmupRatio);
+                        int lvl = computeRayLightLevel(totalDist, segEnergy, false, segVoxelInWater, false, warmupRatio);
                         if (lvl > 0) {
                             double sx = ox + dx * st;
                             double sy = oy + dy * st;
@@ -1608,14 +1806,15 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         // Gentle wall-impact node strictly on the front/lit face of the struck wall (verified by spine LOS)
         if (seg.hitWall && segEnergy >= 0.04f && lastSafeT >= 0.15) {
             float totalDist = seg.traveledBefore + seg.distance;
-            int impactLvl = computeRayLightLevel(totalDist, segEnergy, false, warmupRatio);
+            double sx = ox + dx * Math.max(0.0, lastSafeT - 0.10);
+            double sy = oy + dy * Math.max(0.0, lastSafeT - 0.10);
+            double sz = oz + dz * Math.max(0.0, lastSafeT - 0.10);
+            double hx = ox + dx * seg.distance + seg.hitNx * 0.15;
+            double hy = oy + dy * seg.distance + seg.hitNy * 0.15;
+            double hz = oz + dz * seg.distance + seg.hitNz * 0.15;
+            boolean impactInWater = isWaterVoxel(level, Mth.floor(hx), Mth.floor(hy), Mth.floor(hz));
+            int impactLvl = computeRayLightLevel(totalDist, segEnergy, false, impactInWater, impactInWater, warmupRatio);
             if (impactLvl > 0) {
-                double sx = ox + dx * Math.max(0.0, lastSafeT - 0.10);
-                double sy = oy + dy * Math.max(0.0, lastSafeT - 0.10);
-                double sz = oz + dz * Math.max(0.0, lastSafeT - 0.10);
-                double hx = ox + dx * seg.distance + seg.hitNx * 0.15;
-                double hy = oy + dy * seg.distance + seg.hitNy * 0.15;
-                double hz = oz + dz * seg.distance + seg.hitNz * 0.15;
                 putDesiredLightWithFloorProjection(level, selfPos, sx, sy, sz, hx, hy, hz, dx, dy, dz, impactLvl);
             }
         }
@@ -1635,21 +1834,68 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     }
 
     /**
-     * Unified strictly monotonic light-level function used by BOTH in-flight ray nodes AND surface impact nodes
-     * so a far grazing ground-hit point can NEVER spike brighter than the incoming mid-beam trajectory.
+     * Unified strictly monotonic light-level function used by BOTH in-flight ray nodes AND surface impact nodes:
+     * keeps dry-air attenuation identical to {@code main} while providing bright underwater illumination
+     * ({@code 11 -> 15} along the beam and {@code LEVEL 15} at underwater seabed/rock impacts).
      */
-    private int computeRayLightLevel(float dist, float energy, boolean isOuterRay, float warmupRatio) {
-        if (energy <= 0.03f || dist > MAX_DISTANCE) {
+    private int computeRayLightLevel(float dist, float energy, boolean isOuterRay,
+                                     boolean inWater, boolean isImpact, float warmupRatio) {
+        if (energy <= 0.03f || dist > MAX_DISTANCE + (isImpact ? 0.5f : 0.0f)) {
             return 0;
         }
-        float base = computeSearchlightBaseLevel(dist);
-        float energyScale = (float) Math.pow(Mth.clamp(energy, 0.0f, 1.0f), 0.55);
+        float base = inWater
+                ? computeUnderwaterBaseLevel(dist, isImpact)
+                : computeSearchlightBaseLevel(dist);
+        if (base <= 0.0f) {
+            return 0;
+        }
+        float energyExp = inWater ? 0.45f : 0.55f;
+        float energyScale = (float) Math.pow(Mth.clamp(energy, 0.0f, 1.0f), energyExp);
         float radialScale = isOuterRay ? OUTER_RAY_LIGHT_SCALE : 1.0f;
         float raw = base * energyScale * radialScale * warmupRatio;
         if (raw < 0.5f) {
             return 0;
         }
         return Mth.clamp(Math.round(raw), 1, 15);
+    }
+
+    /**
+     * Dedicated underwater searchlight curve across {@code MAX_DISTANCE = 50} blocks so submerged beams
+     * illuminate underwater terrain and seabeds brightly without collapsing under water attenuation.
+     */
+    private static float computeUnderwaterBaseLevel(float dist, boolean isImpact) {
+        if (isImpact) {
+            if (dist > MAX_DISTANCE + 0.5f) {
+                return 0.0f;
+            }
+            if (dist <= 40.0f) {
+                return 15.6f;
+            }
+            float farFrac = Mth.clamp((dist - 40.0f) / (MAX_DISTANCE - 40.0f), 0.0f, 1.0f);
+            return Mth.lerp(farFrac, 15.6f, 11.0f);
+        }
+        if (dist <= 10.0f) {
+            float u = Mth.clamp((dist - 1.5f) / 8.5f, 0.0f, 1.0f);
+            return Mth.lerp(u, 11.0f, 15.0f);
+        }
+        if (dist <= 35.0f) {
+            return 15.0f;
+        }
+        float farFrac = Mth.clamp((dist - 35.0f) / (MAX_DISTANCE - 35.0f), 0.0f, 1.0f);
+        return Mth.lerp(farFrac, 15.0f, 2.0f);
+    }
+
+    /**
+     * Zero-allocation check whether voxel {@code (x, y, z)} contains water (still/flowing water,
+     * waterlogged light nodes, seagrass, tall_seagrass, kelp, etc.).
+     */
+    private boolean isWaterVoxel(Level level, int x, int y, int z) {
+        scratchPos.set(x, y, z);
+        if (!level.isLoaded(scratchPos)) {
+            return false;
+        }
+        FluidState fs = level.getFluidState(scratchPos);
+        return fs.is(Fluids.WATER) || fs.is(Fluids.FLOWING_WATER);
     }
 
     /**
@@ -1671,29 +1917,32 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
      * projects through 1-3 blocks of unobstructed open air straight down onto a solid floor beneath the beam
      * (resolving camouflaged {@code paintable_wire} and verifying LOS so light NEVER bleeds across walls/roofs).
      */
-    private void putDesiredLightWithFloorProjection(ServerLevel level, BlockPos selfPos,
-                                                    double spineX, double spineY, double spineZ,
-                                                    double wx, double wy, double wz,
-                                                    double rayDx, double rayDy, double rayDz,
-                                                    int lightLevel) {
+    private boolean putDesiredLightWithFloorProjection(ServerLevel level, BlockPos selfPos,
+                                                       double spineX, double spineY, double spineZ,
+                                                       double wx, double wy, double wz,
+                                                       double rayDx, double rayDy, double rayDz,
+                                                       int lightLevel) {
         if (!putDesiredLightWithFallback(level, selfPos, spineX, spineY, spineZ, wx, wy, wz, rayDx, rayDy, rayDz, lightLevel)) {
-            return;
+            return false;
         }
-        // Only project vertically onto floor for horizontal/shallow/downward beams (never sky-pointing beams)
+        // Only project vertically onto floor for dry-air horizontal/shallow/downward beams (NEVER drop underwater lights off-axis!)
         if (rayDy > 0.12 || lightLevel < 2) {
-            return;
+            return true;
         }
 
         int px = scratchPlacedPos.getX();
         int py = scratchPlacedPos.getY();
         int pz = scratchPlacedPos.getZ();
+        if (isWaterVoxel(level, px, py, pz)) {
+            return true;
+        }
 
-        // Walk straight down up to 4 blocks to find a solid floor 1-3 air blocks below this beam node
+        // Walk straight down up to 4 blocks of OPEN_AIR to find a solid floor below this dry-air beam node
         for (int drop = 1; drop <= 4; drop++) {
             int checkY = py - drop;
             scratchFloorPos.set(px, checkY, pz);
             if (!level.isLoaded(scratchFloorPos)) {
-                return;
+                return true;
             }
             BlockState belowState = LampOpticsHelper.resolveOpticalState(level, scratchFloorPos, level.getBlockState(scratchFloorPos));
             OpticalClass belowClass = classifyOpticalBlock(level, scratchFloorPos, belowState);
@@ -1701,27 +1950,26 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             if (belowClass == OpticalClass.OPEN_AIR) {
                 continue;
             }
-            // Stop cleanly on solid floor (NEVER project through tinted_glass, roofs, solid paintable_wire, or water!)
+            // Stop cleanly on solid floor (NEVER project through water, tinted_glass, roofs, ice, or solid paintable_wire!)
             if (belowClass == OpticalClass.SOLID_OPAQUE) {
-                // drop == 1 means beam node is already resting directly on the floor -> nothing extra needed
                 if (drop >= 2) {
                     int airAboveFloorY = checkY + 1;
                     if (hasUnobstructedLightLOS(level, selfPos, spineX, spineY, spineZ,
                             px + 0.5, airAboveFloorY + 0.5, pz + 0.5)) {
-                        // Seamless monotonic floor light: drop 2-3 (1-2 air blocks above floor) keeps full level,
-                        // drop 4 (3 air blocks above floor) softens gently by 1 level
                         int floorLevel = (drop <= 3) ? lightLevel : Math.max(1, lightLevel - 1);
                         tryMergeOpenLight(level, selfPos, px, airAboveFloorY, pz, floorLevel);
                     }
                 }
             }
-            return;
+            return true;
         }
+        return true;
     }
 
     /**
-     * Places a candidate light node at {@code (wx, wy, wz)} strictly verified by solid-block LOS from the beam
-     * spine {@code (spineX, spineY, spineZ)}. Never jumps over a solid wall or roof via blind {@code +Y / -Y} offsets.
+     * Places a candidate light node strictly along the traced beam at {@code (wx, wy, wz)} verified by
+     * solid-block LOS from the beam spine. Underwater voxels blocked by passable kelp/seagrass step at
+     * most 1 block back along {@code -beamDir} (never vertically off-axis).
      */
     private boolean putDesiredLightWithFallback(ServerLevel level, BlockPos selfPos,
                                                 double spineX, double spineY, double spineZ,
@@ -1739,7 +1987,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             return true;
         }
 
-        // Classify occupying block so we NEVER hop +Y over a 1-block solid wall or roof
+        // Classify occupying block so we NEVER hop +Y over a 1-block solid wall/roof or underwater off-axis
         scratchPos.set(bx, by, bz);
         OpticalClass occClass = OpticalClass.SOLID_OPAQUE;
         if (level.isLoaded(scratchPos)) {
@@ -1747,9 +1995,11 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             occClass = classifyOpticalBlock(level, scratchPos, occState);
         }
 
-        // 2. 1 block above (+Y): ONLY above grass/foliage/transparent obstacles OR when grazing downward onto a floor,
-        //    AND strictly verified by solid-block LOS from the beam spine!
-        boolean allowStepUp = (occClass == OpticalClass.OPEN_AIR || occClass == OpticalClass.TRANSPARENT || fwdY < -0.05);
+        // 2. Dry-air land only: 1 block above (+Y) above passable grass/transparent obstacles or grazing solid floor
+        //    (underwater REFRACTIVE_WATER kelp/seagrass skips +Y and steps strictly 1 block back along -beamDir!)
+        boolean isWaterVoxelOcc = (occClass == OpticalClass.REFRACTIVE_WATER);
+        boolean allowStepUp = !isWaterVoxelOcc
+                && (occClass == OpticalClass.OPEN_AIR || occClass == OpticalClass.TRANSPARENT || fwdY < -0.05);
         if (allowStepUp
                 && hasUnobstructedLightLOS(level, selfPos, spineX, spineY, spineZ, bx + 0.5, by + 1.5, bz + 0.5)
                 && tryMergeOpenLight(level, selfPos, bx, by + 1, bz, lightLevel)) {
@@ -1757,7 +2007,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             return true;
         }
 
-        // 3. 1 block back along the ray (-beamDir): illuminates strictly on the lit front side of a hit wall
+        // 3. At most 1 block back along the ray (-beamDir): stays strictly on the traced beam trajectory
         int backX = Mth.floor(wx - fwdX);
         int backY = Mth.floor(wy - fwdY);
         int backZ = Mth.floor(wz - fwdZ);
@@ -1795,11 +2045,16 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         }
     }
 
-    private void recordSecondaryLight(BlockPos pos, float totalDist, float energy) {
-        if (totalDist < 0.75f || totalDist > MAX_DISTANCE || energy <= 0.05f) {
+    private void recordSecondaryLight(Level level, BlockPos pos, float totalDist, float energy, boolean isImpact) {
+        if (totalDist < (isImpact ? 0.45f : 0.75f) || totalDist > MAX_DISTANCE + (isImpact ? 0.5f : 0.0f) || energy <= 0.05f) {
             return;
         }
-        int lvl = computeRayLightLevel(totalDist, energy, false, 1.0f);
+        boolean inWater = false;
+        if (level.isLoaded(pos)) {
+            FluidState fs = level.getFluidState(pos);
+            inWater = fs.is(Fluids.WATER) || fs.is(Fluids.FLOWING_WATER);
+        }
+        int lvl = computeRayLightLevel(totalDist, energy, false, inWater, isImpact && inWater, 1.0f);
         if (lvl <= 0) {
             return;
         }
@@ -1891,7 +2146,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                                     Mth.floor(oy + dy * hitDist + ny * 0.15),
                                     Mth.floor(oz + dz * hitDist + nz * 0.15)
                             );
-                            recordSecondaryLight(scratchBouncePos, traveledDist + (float) hitDist, energy);
+                            recordSecondaryLight(level, scratchBouncePos, traveledDist + (float) hitDist, energy, true);
                         }
                     }
                     return (float) hitDist;
@@ -1944,7 +2199,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     if (!hitOpaque) {
                         // Passed cleanly through the empty half of a non-full opaque block (e.g., upper half of bottom slab)
                         if (collectLights) {
-                            nextSecondarySampleT = recordOpenSegment(primaryRayIdx, ox, oy, oz, dx, dy, dz,
+                            nextSecondarySampleT = recordOpenSegment(level, primaryRayIdx, ox, oy, oz, dx, dy, dz,
                                     traveledDist, tCur, tNext, nextSecondarySampleT, energy, false);
                         }
                     } else {
@@ -1961,7 +2216,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                                         Mth.floor(hitY + ny * 0.15),
                                         Mth.floor(hitZ + nz * 0.15)
                                 );
-                                recordSecondaryLight(scratchBouncePos, traveledDist + (float) hitDist, energy);
+                                recordSecondaryLight(level, scratchBouncePos, traveledDist + (float) hitDist, energy, true);
                             }
                         }
 
@@ -1971,72 +2226,20 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 } else if (matClass == OpticalClass.OPEN_AIR
                         || matClass == OpticalClass.REFRACTIVE_WATER
                         || matClass == OpticalClass.REFRACTIVE_CLEAR_ICE) {
-                    // ==================== PRIORITY 3A: OPEN AIR / WATER / CLEAR ICE (SNELL + BEER-LAMBERT) ====================
+                    // ==================== PRIORITY 3A: OPEN AIR / WATER / CLEAR ICE (STRAIGHT PARITY WITH VISUAL BEAM) ====================
+                    // Pass straight through water & clear ice identically to traceBeamSegment (NO Snell bending / TIR
+                    // divergence at shallow water-entry angles so light blocks ALWAYS stay locked to the volumetric cone!)
                     boolean isWater = (matClass == OpticalClass.REFRACTIVE_WATER);
                     boolean isClearIce = (matClass == OpticalClass.REFRACTIVE_CLEAR_ICE);
-                    float mediumN = isWater ? REFRACTIVE_INDEX_WATER : (isClearIce ? REFRACTIVE_INDEX_ICE : REFRACTIVE_INDEX_AIR);
 
-                    // Snell's Law refraction on Air <-> Water / Clear Ice interface (NEVER reached by packed_ice or blue_ice!)
-                    if (step > 0 && Math.abs(mediumN - currentN) > 0.01f && (enterNx != 0 || enterNy != 0 || enterNz != 0)) {
-                        double hitX = ox + dx * tCur;
-                        double hitY = oy + dy * tCur;
-                        double hitZ = oz + dz * tCur;
-
-                        double eta = currentN / mediumN;
-                        double cosI = -(dx * enterNx + dy * enterNy + dz * enterNz);
-                        if (cosI < 0.0) {
-                            enterNx = -enterNx; enterNy = -enterNy; enterNz = -enterNz;
-                            cosI = -cosI;
-                        }
-                        double kSnell = 1.0 - eta * eta * (1.0 - cosI * cosI);
-                        double newDx, newDy, newDz;
-                        float nextMediumN;
-                        double nudgeSign;
-                        if (kSnell >= 0.0) {
-                            double sqrtK = Math.sqrt(kSnell);
-                            double coeff = eta * cosI - sqrtK;
-                            newDx = eta * dx + coeff * enterNx;
-                            newDy = eta * dy + coeff * enterNy;
-                            newDz = eta * dz + coeff * enterNz;
-                            nextMediumN = mediumN;
-                            nudgeSign = -0.02;
-                        } else {
-                            // Total Internal Reflection
-                            double dot = dx * enterNx + dy * enterNy + dz * enterNz;
-                            newDx = dx - 2.0 * dot * enterNx;
-                            newDy = dy - 2.0 * dot * enterNy;
-                            newDz = dz - 2.0 * dot * enterNz;
-                            nextMediumN = currentN;
-                            nudgeSign = 0.02;
-                        }
-                        double nLen = Math.sqrt(newDx * newDx + newDy * newDy + newDz * newDz);
-                        if (nLen > 1.0e-6) {
-                            newDx /= nLen; newDy /= nLen; newDz /= nLen;
-                            float transmitEnergy = isClearIce ? energy * 0.86f : energy * 0.96f;
-                            boolean recordRefracted = collectLights && (primaryRayIdx == 0 || primaryRayIdx == -1);
-                            float childDist = traceOpticalRay(
-                                    level, selfPos,
-                                    hitX + enterNx * nudgeSign, hitY + enterNy * nudgeSign, hitZ + enterNz * nudgeSign,
-                                    newDx, newDy, newDz,
-                                    transmitEnergy, weight,
-                                    traveledDist + (float) tCur,
-                                    maxSegDist - (float) tCur,
-                                    bounce, nextMediumN,
-                                    recordRefracted ? -1 : -2, recordRefracted
-                            );
-                            return (float) Math.min(maxSegDist, tCur + childDist);
-                        }
-                    }
-
-                    // Beer-Lambert exponential absorption inside water / clear ice
                     if (isWater && segLen > 0.0) {
-                        energy *= (float) Math.exp(-WATER_ABSORPTION_COEFF * segLen);
+                        energy *= (float) Math.exp(-WATER_LIGHT_ABSORPTION * segLen);
                     } else if (isClearIce && segLen > 0.0) {
                         energy *= (float) Math.exp(-ICE_ABSORPTION_COEFF * segLen);
                     }
 
                     if (collectLights) {
-                        nextSecondarySampleT = recordOpenSegment(primaryRayIdx, ox, oy, oz, dx, dy, dz,
+                        nextSecondarySampleT = recordOpenSegment(level, primaryRayIdx, ox, oy, oz, dx, dy, dz,
                                 traveledDist, tCur, tNext, nextSecondarySampleT, energy, !isClearIce);
                     }
                 } else {
@@ -2045,7 +2248,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                     VoxelShape shape = bs.getShape(level, scratchPos);
                     if (shape.isEmpty()) {
                         if (collectLights) {
-                            nextSecondarySampleT = recordOpenSegment(primaryRayIdx, ox, oy, oz, dx, dy, dz,
+                            nextSecondarySampleT = recordOpenSegment(level, primaryRayIdx, ox, oy, oz, dx, dy, dz,
                                     traveledDist, tCur, tNext, nextSecondarySampleT, energy, false);
                         }
                     } else {
@@ -2070,7 +2273,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                             }
                         }
                         if (collectLights) {
-                            nextSecondarySampleT = recordOpenSegment(primaryRayIdx, ox, oy, oz, dx, dy, dz,
+                            nextSecondarySampleT = recordOpenSegment(level, primaryRayIdx, ox, oy, oz, dx, dy, dz,
                                     traveledDist, tCur, tNext, nextSecondarySampleT, energy, false);
                         }
                     }
@@ -2115,7 +2318,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
      * Records primary ray surviving energy per integer block distance, or 2-block-spaced secondary lights
      * along center-ray Snell-refracted water/clear-ice child rays.
      */
-    private double recordOpenSegment(int primaryRayIdx,
+    private double recordOpenSegment(Level level, int primaryRayIdx,
                                      double ox, double oy, double oz,
                                      double dx, double dy, double dz,
                                      float traveledDist, double tCur, double tNext,
@@ -2133,7 +2336,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                             Mth.floor(oy + dy * sampleT),
                             Mth.floor(oz + dz * sampleT)
                     );
-                    recordSecondaryLight(scratchBouncePos, traveledDist + (float) sampleT, energy);
+                    recordSecondaryLight(level, scratchBouncePos, traveledDist + (float) sampleT, energy, false);
                 }
                 sampleT += LIGHT_SAMPLE_STEP;
             }
@@ -2173,57 +2376,187 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         return LampOpticsHelper.getFloodlightBounceReflectivity(state);
     }
 
-    private boolean placeOrUpdateLight(ServerLevel level, BlockPos p, int lightLevel) {
-        if (level.isLoaded(p)) {
-            BlockState bs = level.getBlockState(p);
-            boolean isWaterSource = bs.is(Blocks.WATER) && bs.getFluidState().isSource();
-            if (bs.isAir() || bs.is(Blocks.LIGHT) || isWaterSource) {
-                boolean isWater = level.getFluidState(p).getType() == Fluids.WATER;
-                BlockState desiredLight = Blocks.LIGHT.defaultBlockState()
-                        .setValue(LightBlock.LEVEL, lightLevel)
-                        .setValue(BlockStateProperties.WATERLOGGED, isWater);
-                if (!bs.equals(desiredLight)) {
-                    level.setBlock(p, desiredLight, Block.UPDATE_CLIENTS);
-                }
-                return true;
-            }
+    private static Map<BlockPos, Map<BlockPos, Integer>> getOwnerMap(ServerLevel level) {
+        synchronized (ACTIVE_LIGHT_OWNERS) {
+            return ACTIVE_LIGHT_OWNERS.computeIfAbsent(level, k -> new HashMap<>());
         }
-        return false;
     }
 
-    private void removeLightAt(ServerLevel level, BlockPos p) {
-        if (level.isLoaded(p)) {
-            BlockState bs = level.getBlockState(p);
-            if (bs.is(Blocks.LIGHT)) {
-                if (bs.hasProperty(BlockStateProperties.WATERLOGGED) && bs.getValue(BlockStateProperties.WATERLOGGED)) {
-                    level.setBlock(p, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
-                } else {
-                    level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+    private static void enqueueDeferredRemoval(ServerLevel level, BlockPos lightPos) {
+        synchronized (DEFERRED_ORPHAN_REMOVALS) {
+            DEFERRED_ORPHAN_REMOVALS.computeIfAbsent(level, k -> new HashSet<>()).add(lightPos.immutable());
+        }
+    }
+
+    private static void drainDeferredOrphanRemovals(ServerLevel level) {
+        Set<BlockPos> deferred;
+        synchronized (DEFERRED_ORPHAN_REMOVALS) {
+            deferred = DEFERRED_ORPHAN_REMOVALS.get(level);
+            if (deferred == null || deferred.isEmpty()) {
+                return;
+            }
+            Iterator<BlockPos> it = deferred.iterator();
+            while (it.hasNext()) {
+                BlockPos p = it.next();
+                if (!level.isLoaded(p)) {
+                    continue;
+                }
+                if (releaseLightBlock(level, p, null, true)) {
+                    it.remove();
                 }
             }
+        }
+    }
+
+    private static void registerOwnerInMemory(ServerLevel level, BlockPos lightPos, BlockPos ownerPos, int lightLevel) {
+        int clamped = Mth.clamp(lightLevel, 1, 15);
+        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getOwnerMap(level);
+        synchronized (levelMap) {
+            levelMap.computeIfAbsent(lightPos.immutable(), k -> new HashMap<>(2))
+                    .put(ownerPos.immutable(), clamped);
+        }
+    }
+
+    private boolean claimLightBlock(ServerLevel level, BlockPos p, BlockPos ownerPos, int lightLevel) {
+        if (!level.isLoaded(p)) {
+            return false;
+        }
+        BlockState bs = level.getBlockState(p);
+        boolean isWaterSource = bs.is(Blocks.WATER) && bs.getFluidState().isSource();
+        if (!bs.isAir() && !bs.is(Blocks.LIGHT) && !isWaterSource) {
+            return false;
+        }
+
+        int clamped = Mth.clamp(lightLevel, 1, 15);
+        int bestLevel = clamped;
+        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getOwnerMap(level);
+        synchronized (levelMap) {
+            Map<BlockPos, Integer> owners = levelMap.computeIfAbsent(p.immutable(), k -> new HashMap<>(2));
+            owners.put(ownerPos.immutable(), clamped);
+            for (int lvl : owners.values()) {
+                if (lvl > bestLevel) {
+                    bestLevel = lvl;
+                }
+            }
+        }
+
+        boolean isWater = bs.getFluidState().getType() == Fluids.WATER;
+        BlockState desiredLight = Blocks.LIGHT.defaultBlockState()
+                .setValue(LightBlock.LEVEL, bestLevel)
+                .setValue(BlockStateProperties.WATERLOGGED, isWater);
+        if (!bs.equals(desiredLight)) {
+            level.setBlock(p, desiredLight, Block.UPDATE_ALL);
+        }
+        return true;
+    }
+
+    /**
+     * Releases an owner's claim on {@code p} and removes or downgrades the light block in-world if
+     * {@code removeInWorld} is true and the chunk is loaded. Returns {@code true} when world state
+     * was handled (or block was already non-light), or {@code false} if the chunk is currently unloaded
+     * so callers keep {@code p} tracked until it can be removed cleanly.
+     */
+    private static boolean releaseLightBlock(ServerLevel level, BlockPos p, @Nullable BlockPos ownerPos, boolean removeInWorld) {
+        int remainingBestLevel = 0;
+        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getOwnerMap(level);
+        synchronized (levelMap) {
+            Map<BlockPos, Integer> owners = levelMap.get(p);
+            if (owners != null) {
+                if (ownerPos != null) {
+                    owners.remove(ownerPos);
+                }
+                Iterator<Map.Entry<BlockPos, Integer>> oit = owners.entrySet().iterator();
+                while (oit.hasNext()) {
+                    Map.Entry<BlockPos, Integer> oe = oit.next();
+                    BlockPos otherPos = oe.getKey();
+                    if (level.isLoaded(otherPos)) {
+                        BlockState otherState = level.getBlockState(otherPos);
+                        if (!(otherState.getBlock() instanceof FloodlightBlock) || !otherState.getValue(FloodlightBlock.LIT)) {
+                            oit.remove();
+                            continue;
+                        }
+                    }
+                    if (oe.getValue() > remainingBestLevel) {
+                        remainingBestLevel = oe.getValue();
+                    }
+                }
+                if (owners.isEmpty()) {
+                    levelMap.remove(p);
+                }
+            }
+        }
+
+        if (!removeInWorld) {
+            return true;
+        }
+        if (!level.isLoaded(p)) {
+            return false;
+        }
+
+        BlockState bs = level.getBlockState(p);
+        boolean isLightBlock = bs.is(Blocks.LIGHT) || bs.is(ModBlocks.LAMP_LIGHT.get());
+        if (!isLightBlock) {
+            return true;
+        }
+
+        if (remainingBestLevel <= 0) {
+            BlockState restored = (bs.hasProperty(BlockStateProperties.WATERLOGGED)
+                    && bs.getValue(BlockStateProperties.WATERLOGGED))
+                    ? Blocks.WATER.defaultBlockState()
+                    : Blocks.AIR.defaultBlockState();
+            level.setBlock(p, restored, Block.UPDATE_ALL);
+        } else if (bs.is(Blocks.LIGHT) && bs.getValue(LightBlock.LEVEL) != remainingBestLevel) {
+            level.setBlock(p, bs.setValue(LightBlock.LEVEL, remainingBestLevel), Block.UPDATE_ALL);
+        }
+        return true;
+    }
+
+    private void releaseAllOwnersInMemory(ServerLevel level) {
+        for (BlockPos p : activeLightLevels.keySet()) {
+            releaseLightBlock(level, p, worldPosition, false);
         }
     }
 
     public void cleanupAllLightBlocks(ServerLevel level) {
+        cleanupAllLightBlocks(level, true);
+    }
+
+    public void cleanupAllLightBlocks(ServerLevel level, boolean blockDestroyed) {
         if (!activeLightLevels.isEmpty()) {
-            for (BlockPos p : activeLightLevels.keySet()) {
-                removeLightAt(level, p);
+            boolean anyRemoved = false;
+            Iterator<Map.Entry<BlockPos, Integer>> it = activeLightLevels.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<BlockPos, Integer> entry = it.next();
+                BlockPos p = entry.getKey();
+                if (releaseLightBlock(level, p, worldPosition, true)) {
+                    it.remove();
+                    anyRemoved = true;
+                } else if (blockDestroyed) {
+                    enqueueDeferredRemoval(level, p);
+                    it.remove();
+                    anyRemoved = true;
+                } else {
+                    entry.setValue(PENDING_REMOVAL);
+                }
             }
-            activeLightLevels.clear();
-            setChanged();
+            if (anyRemoved) {
+                setChanged();
+            }
         }
         if (this.beamDistance != 0.0f || this.beamSegmentCount > 0) {
             this.beamDistance = 0.0f;
             this.centerDistance = 0.0f;
             Arrays.fill(this.sectorDistances, 0.0f);
             clearBeamSegments();
-            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
+            if (!blockDestroyed) {
+                level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
+            }
         }
     }
 
     public void cleanupLightBlocks() {
         if (level instanceof ServerLevel sl) {
-            cleanupAllLightBlocks(sl);
+            cleanupAllLightBlocks(sl, true);
         }
     }
 
@@ -2303,14 +2636,34 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         this.raycastDirty = true;
         if (level instanceof ServerLevel serverLevel) {
             EnergyNetworkManager.get(serverLevel).addNode(worldPosition);
+            if (!activeLightLevels.isEmpty()) {
+                BlockState state = getBlockState();
+                if (state.getBlock() instanceof FloodlightBlock && state.getValue(FloodlightBlock.LIT)) {
+                    for (Map.Entry<BlockPos, Integer> entry : activeLightLevels.entrySet()) {
+                        int lvl = entry.getValue();
+                        if (lvl != PENDING_REMOVAL) {
+                            registerOwnerInMemory(serverLevel, entry.getKey(), worldPosition, lvl > 0 ? lvl : 15);
+                        }
+                    }
+                }
+            }
         }
     }
 
     @Override
     public void setRemoved() {
         super.setRemoved();
-        cleanupLightBlocks();
         if (level instanceof ServerLevel serverLevel) {
+            if (!activeLightLevels.isEmpty()) {
+                // Only remove world light blocks if this block was actually destroyed/replaced (NEVER on chunk unload!)
+                boolean blockGone = serverLevel.isLoaded(worldPosition)
+                        && !(serverLevel.getBlockState(worldPosition).getBlock() instanceof FloodlightBlock);
+                if (blockGone) {
+                    cleanupAllLightBlocks(serverLevel, true);
+                } else {
+                    releaseAllOwnersInMemory(serverLevel);
+                }
+            }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
         }
     }
@@ -2318,8 +2671,10 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     @Override
     public void onChunkUnloaded() {
         super.onChunkUnloaded();
-        cleanupLightBlocks();
         if (level instanceof ServerLevel serverLevel) {
+            // Preserve activeLightLevels in NBT for reload & release only in-memory owner entries
+            // (never call setBlock or clear activeLightLevels while neighbor chunks may already be unloaded!)
+            releaseAllOwnersInMemory(serverLevel);
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
         }
     }

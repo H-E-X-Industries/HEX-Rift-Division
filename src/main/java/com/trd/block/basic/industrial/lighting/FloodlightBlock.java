@@ -15,6 +15,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
@@ -25,6 +26,7 @@ import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.SimpleWaterloggedBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -33,10 +35,14 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Vector3f;
 
 import java.util.Map;
 
@@ -46,11 +52,12 @@ import java.util.Map;
  * Power cables connect strictly to the stationary mounting base face.
  * Features real-time player aim tracking (Yaw + Pitch), spherical raycast occlusion, and long-range illumination.
  */
-public class FloodlightBlock extends BaseEntityBlock {
+public class FloodlightBlock extends BaseEntityBlock implements SimpleWaterloggedBlock {
     public static final MapCodec<FloodlightBlock> CODEC = simpleCodec(FloodlightBlock::new);
     public static final DirectionProperty MOUNT_FACE = BlockStateProperties.FACING;
     public static final DirectionProperty FACING = MOUNT_FACE;
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
+    public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
 
     // Bounding boxes for all 6 MOUNT_FACE orientations matching Floodlight 2.0 OBJ (13.5x14.5x13.5 pixels)
     private static final Map<Direction, VoxelShape> SHAPES = Map.of(
@@ -63,10 +70,11 @@ public class FloodlightBlock extends BaseEntityBlock {
     );
 
     public FloodlightBlock(Properties properties) {
-        super(properties.lightLevel(state -> 0));
+        super(properties.noOcclusion().lightLevel(state -> 0));
         this.registerDefaultState(this.stateDefinition.any()
                 .setValue(MOUNT_FACE, Direction.UP)
-                .setValue(LIT, false));
+                .setValue(LIT, false)
+                .setValue(WATERLOGGED, false));
     }
 
     @Override
@@ -76,7 +84,7 @@ public class FloodlightBlock extends BaseEntityBlock {
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(MOUNT_FACE, LIT);
+        builder.add(MOUNT_FACE, LIT, WATERLOGGED);
     }
 
     @Override
@@ -88,13 +96,20 @@ public class FloodlightBlock extends BaseEntityBlock {
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         Direction clickedFace = context.getClickedFace();
+        boolean inWater = context.getLevel().getFluidState(context.getClickedPos()).getType() == Fluids.WATER;
         BlockState state = this.defaultBlockState()
                 .setValue(MOUNT_FACE, clickedFace)
-                .setValue(LIT, false);
+                .setValue(LIT, false)
+                .setValue(WATERLOGGED, inWater);
         if (state.canSurvive(context.getLevel(), context.getClickedPos())) {
             return state;
         }
         return null;
+    }
+
+    @Override
+    public FluidState getFluidState(BlockState state) {
+        return state.getValue(WATERLOGGED) ? Fluids.WATER.getSource(false) : super.getFluidState(state);
     }
 
     @Override
@@ -112,8 +127,11 @@ public class FloodlightBlock extends BaseEntityBlock {
     @Override
     public BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
                                   LevelAccessor level, BlockPos currentPos, BlockPos neighborPos) {
+        if (state.getValue(WATERLOGGED)) {
+            level.scheduleTick(currentPos, Fluids.WATER, Fluids.WATER.getTickDelay(level));
+        }
         if (direction == state.getValue(MOUNT_FACE).getOpposite() && !state.canSurvive(level, currentPos)) {
-            return Blocks.AIR.defaultBlockState();
+            return state.getValue(WATERLOGGED) ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
         }
         return super.updateShape(state, direction, neighborState, level, currentPos, neighborPos);
     }
@@ -158,7 +176,10 @@ public class FloodlightBlock extends BaseEntityBlock {
         if (!level.isClientSide()) {
             if (!state.canSurvive(level, pos)) {
                 dropResources(state, level, pos, level.getBlockEntity(pos));
-                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                BlockState restored = state.getValue(WATERLOGGED)
+                        ? Blocks.WATER.defaultBlockState()
+                        : Blocks.AIR.defaultBlockState();
+                level.setBlock(pos, restored, Block.UPDATE_ALL);
                 return;
             }
             if (level.getBlockEntity(pos) instanceof FloodlightBlockEntity floodlightBE) {
@@ -170,6 +191,9 @@ public class FloodlightBlock extends BaseEntityBlock {
     @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hitResult) {
+        if (stack.getItem() instanceof BucketItem) {
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+        }
         return handleAimInteraction(state, level, pos, player);
     }
 
@@ -181,36 +205,51 @@ public class FloodlightBlock extends BaseEntityBlock {
     }
 
     /**
-     * Interactively updates floodlight target orientation (Yaw / Pitch) based on player sight line.
-     * Sneak-interacting resets the fixture to its neutral default orientation.
+     * Interactively updates floodlight target orientation along the player's world-space look vector
+     * across ALL 6 mount faces (floor, ceiling, and all 4 walls) via the exact inverse mount basis
+     * {@code Q_mount.conjugate()}. Sneak-interacting resets to neutral world pitch 0°.
      */
     private ItemInteractionResult handleAimInteraction(BlockState state, Level level, BlockPos pos, Player player) {
         if (level.getBlockEntity(pos) instanceof FloodlightBlockEntity floodlightBE) {
+            Direction mount = state.getValue(MOUNT_FACE);
             if (player.isShiftKeyDown()) {
-                Direction mount = state.getValue(MOUNT_FACE);
-                float defYaw = switch (mount) {
-                    case NORTH -> 180.0f;
-                    case SOUTH -> 0.0f;
-                    case WEST -> 90.0f;
-                    case EAST -> 270.0f;
-                    default -> player.getDirection().toYRot();
-                };
-                floodlightBE.setTargetOrientation(defYaw, 0.0f);
+                float displayWorldYaw;
+                double resetDx, resetDy, resetDz;
+                if (mount.getAxis().isHorizontal()) {
+                    // Wall-mounted neutral reset: point straight out perpendicular to the wall (world pitch 0°)
+                    displayWorldYaw = mount.toYRot();
+                    resetDx = mount.getStepX();
+                    resetDy = 0.0;
+                    resetDz = mount.getStepZ();
+                } else {
+                    // Floor / Ceiling neutral reset: horizontal along player's facing direction (world pitch 0°)
+                    Direction horiz = player.getDirection();
+                    displayWorldYaw = horiz.toYRot();
+                    resetDx = horiz.getStepX();
+                    resetDy = 0.0;
+                    resetDz = horiz.getStepZ();
+                }
+                floodlightBE.setTargetWorldDirection(mount, resetDx, resetDy, resetDz, 0.0f);
                 level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.25f, 1.6f);
                 if (!level.isClientSide) {
                     player.displayClientMessage(
-                            Component.translatable("message.trd.floodlight.reset", Math.round(defYaw)),
+                            Component.translatable("message.trd.floodlight.reset", Math.round(displayWorldYaw)),
                             true
                     );
                 }
             } else {
-                float targetYaw = player.getYRot();
-                float targetPitch = Mth.clamp(-player.getXRot(), -75.0f, 90.0f);
-                floodlightBE.setTargetOrientation(targetYaw, targetPitch);
+                Vec3 look = player.getLookAngle();
+                floodlightBE.setTargetWorldDirection(mount, look.x, look.y, look.z, floodlightBE.targetYaw);
                 level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.25f, 1.6f);
                 if (!level.isClientSide) {
+                    Vector3f achieved = floodlightBE.getTargetWorldDirection(mount);
+                    float horizSq = achieved.x * achieved.x + achieved.z * achieved.z;
+                    float dispYaw = horizSq > 1.0e-6f
+                            ? Mth.wrapDegrees((float) Math.toDegrees(Math.atan2(-achieved.x, achieved.z)))
+                            : Mth.wrapDegrees(player.getYRot());
+                    float dispPitch = (float) Math.toDegrees(Math.asin(Mth.clamp(achieved.y, -1.0f, 1.0f)));
                     player.displayClientMessage(
-                            Component.translatable("message.trd.floodlight.aim", Math.round(targetYaw), Math.round(targetPitch)),
+                            Component.translatable("message.trd.floodlight.aim", Math.round(dispYaw), Math.round(dispPitch)),
                             true
                     );
                 }

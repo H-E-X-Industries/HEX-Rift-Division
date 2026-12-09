@@ -4,6 +4,7 @@ uniform vec4 ColorModulator;
 
 in vec3 vViewPos;
 in vec3 vViewNormal;
+flat in vec3 vViewAxis;
 in vec4 vColor;
 in vec2 vUV;
 flat in ivec2 vMode;
@@ -19,8 +20,11 @@ void main() {
         float vLen = length(vViewPos);
         vec3 N = nLen > 1e-5 ? (vViewNormal / nLen) : vec3(0.0, 0.0, 1.0);
         vec3 V = vLen > 1e-5 ? (-vViewPos / vLen) : vec3(0.0, 0.0, 1.0);
-        float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        vec3 D = vViewAxis;
+        float sinTheta = length(V - D * dot(V, D));
+        float ndv = clamp(abs(dot(N, V)) / max(sinTheta, 0.28), 0.0, 1.0);
         float edge = ndv > 0.0 ? pow(ndv, 1.85) : 0.0;
+        float camFade = smoothstep(0.20, 0.85, vLen);
 
         float t = clamp(vUV.y, 0.0, 1.0);
         // Unpack segment boundary modes from vMode.y bitmask:
@@ -60,7 +64,7 @@ void main() {
         }
         axial *= nearScatter;
 
-        rgb = vColor.rgb * ColorModulator.rgb * (edge * axial * vColor.a * ColorModulator.a);
+        rgb = vColor.rgb * ColorModulator.rgb * (edge * axial * camFade * vColor.a * ColorModulator.a);
     } else {
         // Mode 1: Analytical radial Gaussian axial disc (softer profile for seamless disc overlap, ZERO fog)
         vec2 p = vUV * 2.0 - 1.0;
