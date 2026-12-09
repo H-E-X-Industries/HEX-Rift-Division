@@ -146,43 +146,50 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
         float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
         boolean isLit = state.hasProperty(FloodlightBlock.LIT) && state.getValue(FloodlightBlock.LIT);
         boolean shadowPass = HexIrisBridge.isShadowPassActive();
-
-        poseStack.pushPose();
-
-        // 1. Align with MOUNT_FACE using the exact shared quaternion from FloodlightBlockEntity
-        if (mountFace != Direction.UP) {
-            poseStack.translate(0.5f, 0.5f, 0.5f);
-            FloodlightBlockEntity.composeMountQuaternion(mountFace, scratchMountQuat);
-            poseStack.mulPose(scratchMountQuat);
-            poseStack.translate(-0.5f, -0.5f, -0.5f);
-        }
-
-        // 2. Yoke rotation (Yaw): Pivot around block center vertical axis (0.5, 0.0, 0.5)
-        poseStack.translate(0.5f, 0.0f, 0.5f);
-        scratchYawQuat.identity().rotateY((float) Math.toRadians(180.0f - renderYaw));
-        poseStack.mulPose(scratchYawQuat);
-        poseStack.translate(-0.5f, 0.0f, -0.5f);
-
-        FlywheelFallbackHelper.renderBakedModel(ModModels.FLOODLIGHT_YOKE.get(), poseStack, bufferSource, state, packedLight, packedOverlay);
-
-        // 3. Drum elevation (Pitch): Pivot around exact trunnion axis (0.5, DRUM_PIVOT_Y, 0.5)
-        final float pivotY = FloodlightBlockEntity.DRUM_PIVOT_Y;
-        poseStack.translate(0.5f, pivotY, 0.5f);
-        scratchPitchQuat.identity().rotateX((float) Math.toRadians(renderPitch));
-        poseStack.mulPose(scratchPitchQuat);
-        poseStack.translate(-0.5f, -pivotY, -0.5f);
-
-        BakedModel drumModel = isLit ? ModModels.FLOODLIGHT_DRUM_LIT.get() : ModModels.FLOODLIGHT_DRUM.get();
-        FlywheelFallbackHelper.renderBakedModel(drumModel, poseStack, bufferSource, state, packedLight, packedOverlay);
+        boolean flywheelActive = FlywheelFallbackHelper.isFlywheelActive(be.getLevel());
 
         boolean useCustomShader = false;
-        if (isLit && !shadowPass) {
-            useCustomShader = FloodlightBeamShaders.useVanillaCustomShader();
-            renderElectricArc(poseStack, bufferSource, be, useCustomShader);
-        }
+        if (!flywheelActive || (isLit && !shadowPass)) {
+            poseStack.pushPose();
 
-        // Return PoseStack to pure unrotated block-local space: (0, 0, 0) = be.getBlockPos()
-        poseStack.popPose();
+            // 1. Align with MOUNT_FACE using the exact shared quaternion from FloodlightBlockEntity
+            if (mountFace != Direction.UP) {
+                poseStack.translate(0.5f, 0.5f, 0.5f);
+                FloodlightBlockEntity.composeMountQuaternion(mountFace, scratchMountQuat);
+                poseStack.mulPose(scratchMountQuat);
+                poseStack.translate(-0.5f, -0.5f, -0.5f);
+            }
+
+            // 2. Yoke rotation (Yaw): Pivot around block center vertical axis (0.5, 0.0, 0.5)
+            poseStack.translate(0.5f, 0.0f, 0.5f);
+            scratchYawQuat.identity().rotateY((float) Math.toRadians(180.0f - renderYaw));
+            poseStack.mulPose(scratchYawQuat);
+            poseStack.translate(-0.5f, 0.0f, -0.5f);
+
+            if (!flywheelActive) {
+                FlywheelFallbackHelper.renderBakedModel(ModModels.FLOODLIGHT_YOKE.get(), poseStack, bufferSource, state, packedLight, packedOverlay);
+            }
+
+            // 3. Drum elevation (Pitch): Pivot around exact trunnion axis (0.5, DRUM_PIVOT_Y, 0.5)
+            final float pivotY = FloodlightBlockEntity.DRUM_PIVOT_Y;
+            poseStack.translate(0.5f, pivotY, 0.5f);
+            scratchPitchQuat.identity().rotateX((float) Math.toRadians(renderPitch));
+            poseStack.mulPose(scratchPitchQuat);
+            poseStack.translate(-0.5f, -pivotY, -0.5f);
+
+            if (!flywheelActive) {
+                BakedModel drumModel = isLit ? ModModels.FLOODLIGHT_DRUM_LIT.get() : ModModels.FLOODLIGHT_DRUM.get();
+                FlywheelFallbackHelper.renderBakedModel(drumModel, poseStack, bufferSource, state, packedLight, packedOverlay);
+            }
+
+            if (isLit && !shadowPass) {
+                useCustomShader = FloodlightBeamShaders.useVanillaCustomShader();
+                renderElectricArc(poseStack, bufferSource, be, useCustomShader);
+            }
+
+            // Return PoseStack to pure unrotated block-local space: (0, 0, 0) = be.getBlockPos()
+            poseStack.popPose();
+        }
 
         if (!isLit || shadowPass) {
             return;

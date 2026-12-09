@@ -61,6 +61,9 @@ public class ModClientSetup {
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_yoke")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_lit")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_housing")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_lens")));
+        event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/floodlight_drum_lens_lit")));
 
         // Standalone linear T8 fixture & tube meshes baked into chunk geometry via LinearFixtureBakedModel
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/single_tube_fixture")));
@@ -950,6 +953,20 @@ public class ModClientSetup {
             public boolean skipVanillaRender(com.trd.multiblock.industrial.drilling.DrillPipeBlockEntity be) {
                 if (com.hex.hexrender.direct.HexIrisBridge.isShadowPassActive()) return false;
                 return true;
+            }
+        });
+
+        VisualizerRegistry.setVisualizer(ModBlockEntities.FLOODLIGHT_BE.get(), new BlockEntityVisualizer<com.trd.block.entity.industrial.lighting.FloodlightBlockEntity>() {
+            @Override
+            public BlockEntityVisual<? super com.trd.block.entity.industrial.lighting.FloodlightBlockEntity> createVisual(VisualizationContext ctx, com.trd.block.entity.industrial.lighting.FloodlightBlockEntity be, float partialTick) {
+                com.trd.client.render.IrisShadowBridge.track(be);
+                return new com.trd.client.render.visual.FloodlightVisual(ctx, be, partialTick);
+            }
+
+            @Override
+            public boolean skipVanillaRender(com.trd.block.entity.industrial.lighting.FloodlightBlockEntity be) {
+                // Keep BER active for electric arc, volumetric beam, and Iris shadow/fallback passes
+                return false;
             }
         });
     }

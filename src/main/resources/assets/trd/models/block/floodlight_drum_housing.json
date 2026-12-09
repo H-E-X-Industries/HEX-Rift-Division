@@ -1,0 +1,11 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/floodlight_drum.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:cutout",
+  "textures": {
+    "particle": "trd:block/floodlight_particle"
+  }
+}
