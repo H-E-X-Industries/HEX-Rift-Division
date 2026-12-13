@@ -15,12 +15,12 @@
         "Normal"
     ],
     "samplers": [
-        { "name": "Sampler0" }
+        { "name": "Sampler0" },
+        { "name": "Sampler2" }
     ],
     "uniforms": [
         { "name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
         { "name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
-        { "name": "InvProjMat", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
         { "name": "ColorModulator", "type": "float", "count": 4, "values": [ 1.0, 1.0, 1.0, 1.0 ] },
         { "name": "ShaderMode", "type": "float", "count": 1, "values": [ 0.0 ] },
         { "name": "BeamTime", "type": "float", "count": 1, "values": [ 0.0 ] },
@@ -30,8 +30,11 @@
         { "name": "CameraWorldPos", "type": "float", "count": 3, "values": [ 0.0, 0.0, 0.0 ] },
         { "name": "BeamApex", "type": "float", "count": 3, "values": [ 0.0, 0.0, 0.0 ] },
         { "name": "BeamAxis", "type": "float", "count": 3, "values": [ 0.0, 0.0, 1.0 ] },
-        { "name": "BeamParams", "type": "float", "count": 4, "values": [ 0.99, 2.0, 52.0, 0.0 ] },
+        { "name": "BeamBasisR", "type": "float", "count": 3, "values": [ 1.0, 0.0, 0.0 ] },
+        { "name": "BeamBasisU", "type": "float", "count": 3, "values": [ 0.0, 1.0, 0.0 ] },
+        { "name": "BeamParams", "type": "float", "count": 4, "values": [ 0.136, 2.0, 52.0, 0.0 ] },
         { "name": "BeamColor", "type": "float", "count": 3, "values": [ 1.0, 0.86, 0.62 ] },
-        { "name": "BeamMeta", "type": "float", "count": 4, "values": [ 0.0, 0.0, 1.0, 1.0 ] }
+        { "name": "BeamMeta", "type": "float", "count": 4, "values": [ 0.0, 0.0, 1.0, 1.0 ] },
+        { "name": "MeshBounds", "type": "float", "count": 4, "values": [ 1.86, 52.16, 0.40, 7.50 ] }
     ]
 }

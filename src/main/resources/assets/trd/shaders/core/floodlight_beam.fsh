@@ -1,8 +1,7 @@
 #version 150
 
 uniform sampler2D Sampler0;
-uniform mat4 ProjMat;
-uniform mat4 InvProjMat;
+uniform sampler2D Sampler2;
 uniform vec4 ColorModulator;
 uniform float ShaderMode;
 uniform float BeamTime;
@@ -10,15 +9,16 @@ uniform float AtmosphereFactor;
 uniform float DepthSoftEnabled;
 uniform vec2 DepthScreenSize;
 uniform vec3 CameraWorldPos;
-uniform vec3 BeamApex;
-uniform vec3 BeamAxis;
-uniform vec4 BeamParams; // x = cosHalfAngle, y = startDist, z = endDist, w = hitSurfaceFlag
+uniform vec4 BeamParams; // x = tanHalfAngle, y = startDist, z = endDist, w = hitSurfaceFlag
 uniform vec3 BeamColor;
 uniform vec4 BeamMeta;   // x = startMode, y = endMode, z = intensity, w = isNeutralFlag
 
 in vec3 vViewPos;
 in vec3 vViewNormal;
-in vec3 vRelPos;
+in vec3 vWorldRelPos;
+flat in vec2 vProjDepthParams;
+flat in vec3 vConeOrigin;
+in vec3 vConeRayUnnorm;
 flat in vec3 vViewAxis;
 in vec4 vColor;
 in vec2 vUV;
@@ -26,82 +26,70 @@ flat in ivec2 vMode;
 
 out vec4 fragColor;
 
-float hash3(vec3 p) {
-    // Periodic mod 64 matches the 256-block CameraWorldPos wrap cleanly across all scales (0.25, 0.50, 1.50)
-    p = mod(p, 64.0);
-    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
-
-float valueNoise3D(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-
-    float n000 = hash3(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash3(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash3(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash3(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash3(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash3(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash3(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash3(i + vec3(1.0, 1.0, 1.0));
-
-    float nx00 = mix(n000, n100, u.x);
-    float nx10 = mix(n010, n110, u.x);
-    float nx01 = mix(n001, n101, u.x);
-    float nx11 = mix(n011, n111, u.x);
-
-    float nxy0 = mix(nx00, nx10, u.y);
-    float nxy1 = mix(nx01, nx11, u.y);
-    return mix(nxy0, nxy1, u.z);
+void renderLensHalationQuad() {
+    vec2 p = vUV * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 >= 1.0) {
+        discard;
+    }
+    float r = sqrt(r2);
+    // vColor.a encodes halationStrength / 1.5 so thunderstorm/rain strengths up to 1.25 never clip
+    float strength = vColor.a * 1.5;
+    float alpha = clamp(0.36 * exp(-3.1 * r - 1.5 * r2) * smoothstep(1.0, 0.62, r) * strength, 0.0, 1.0);
+    if (alpha < 0.0008) {
+        discard;
+    }
+    float core = 0.35 * exp(-3.4 * r) * smoothstep(0.60, 0.0, r);
+    vec3 tint = mix(vColor.rgb, vec3(1.00, 0.98, 0.94), core);
+    vec3 rgb = tint * ColorModulator.rgb * (alpha * ColorModulator.a);
+    float lum = max(rgb.r, max(rgb.g, rgb.b));
+    if (lum < 0.0005) {
+        discard;
+    }
+    fragColor = vec4(rgb, 1.0);
 }
 
 void renderAnalyticalVolume() {
-    float rayLen = length(vRelPos);
-    if (rayLen <= 1e-5) {
+    float worldLenSq = dot(vWorldRelPos, vWorldRelPos);
+    if (worldLenSq <= 1e-10) {
         discard;
     }
-    vec3 rayDir = vRelPos / rayLen;
+    float invWorldLen = inversesqrt(worldLenSq);
+    vec3 rayDir = vWorldRelPos * invWorldLen;
 
-    // 1. Exact Euclidean scene hit distance from copied scene depth (Sampler0) via InvProjMat
+    // 1. 2-instruction linear depth reconstruction from single-tap texelFetch on copied scene depth (Sampler0)
     float sceneDist = 1.0e6;
     if (DepthSoftEnabled > 0.5) {
-        vec2 screenUv = gl_FragCoord.xy / max(DepthScreenSize, vec2(1.0));
-        float rawSceneDepth = texture(Sampler0, screenUv).r;
+        ivec2 maxCoord = max(ivec2(0), ivec2(DepthScreenSize) - ivec2(1));
+        ivec2 texelCoord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), maxCoord);
+        float rawSceneDepth = texelFetch(Sampler0, texelCoord, 0).r;
         if (rawSceneDepth < 0.99999) {
-            vec4 clipPos = vec4(screenUv * 2.0 - 1.0, rawSceneDepth * 2.0 - 1.0, 1.0);
-            vec4 sceneView = InvProjMat * clipPos;
-            if (abs(sceneView.w) > 1e-6) {
-                sceneDist = length(sceneView.xyz / sceneView.w);
-            }
+            float ndcZ = rawSceneDepth * 2.0 - 1.0;
+            float linearDepth = -vProjDepthParams.y / max(-(ndcZ + vProjDepthParams.x), 1e-6);
+            float invViewLen = inversesqrt(max(dot(vViewPos, vViewPos), 1e-10));
+            sceneDist = linearDepth / max(-vViewPos.z * invViewLen, 1e-4);
         }
     }
 
-    // 2. Exact convex ray-frustum intersection [tEnter, tExit] on the positive cone nappe (z in [startDist, endDist])
-    vec3 D = BeamAxis;
-    vec3 co = -BeamApex; // Camera eye (0,0,0) relative to virtual cone apex
-    float cosA = BeamParams.x;
+    // 2. Canonical unit-cone intersection (x^2 + y^2 <= z^2, z in [startDist, endDist]) in exact world-block units t
+    vec3 o = vConeOrigin;
+    vec3 d = vConeRayUnnorm * invWorldLen;
+    float tanHalf = BeamParams.x;
     float startDist = BeamParams.y;
     float endDist = BeamParams.z;
     float hitSurfaceFlag = BeamParams.w;
     float segLen = max(0.05, endDist - startDist);
-    float cos2 = cosA * cosA;
-    float tanHalf = sqrt(max(1e-6, 1.0 - cos2)) / max(cosA, 1e-4);
-
-    float coD = dot(co, D);
-    float rdD = dot(rayDir, D);
 
     float slabMin;
     float slabMax;
-    if (abs(rdD) > 1e-6) {
-        float tA = (startDist - coD) / rdD;
-        float tB = (endDist - coD) / rdD;
+    if (abs(d.z) > 1e-6) {
+        float invDz = 1.0 / d.z;
+        float tA = (startDist - o.z) * invDz;
+        float tB = (endDist - o.z) * invDz;
         slabMin = min(tA, tB);
         slabMax = max(tA, tB);
     } else {
-        if (coD < startDist || coD > endDist) {
+        if (o.z < startDist || o.z > endDist) {
             discard;
         }
         slabMin = 0.0;
@@ -110,36 +98,36 @@ void renderAnalyticalVolume() {
 
     slabMin = max(0.0, slabMin);
     slabMax = min(sceneDist, slabMax);
-    if (slabMax <= slabMin) {
+    if (slabMax <= slabMin + 0.001) {
         discard;
     }
 
-    // Quadratic f(t) = A*t^2 + 2*B*t + C <= 0 on positive nappe (z(t) >= startDist > 0 everywhere on [slabMin, slabMax])
-    float A = cos2 - rdD * rdD;
-    float B = cos2 * dot(co, rayDir) - coD * rdD;
-    float C = cos2 * dot(co, co) - coD * coD;
+    // Quadratic f(t) = a*t^2 + 2*b*t + c <= 0 on positive nappe (z(t) >= startDist > 0 everywhere on [slabMin, slabMax])
+    float a = d.x * d.x + d.y * d.y - d.z * d.z;
+    float b = o.x * d.x + o.y * d.y - o.z * d.z;
+    float c = o.x * o.x + o.y * o.y - o.z * o.z;
 
     float tEnter = slabMin;
     float tExit = slabMax;
 
-    if (A > 1e-6) {
-        float disc = B * B - A * C;
+    if (a > 1e-6) {
+        float disc = b * b - a * c;
         if (disc <= 0.0) {
             discard;
         }
         float sq = sqrt(disc);
-        float r0 = (-B - sq) / A;
-        float r1 = (-B + sq) / A;
-        tEnter = max(slabMin, r0);
-        tExit = min(slabMax, r1);
-    } else if (A < -1e-6) {
-        float disc = B * B - A * C;
+        float invA = 1.0 / a;
+        tEnter = max(slabMin, (-b - sq) * invA);
+        tExit = min(slabMax, (-b + sq) * invA);
+    } else if (a < -1e-6) {
+        float disc = b * b - a * c;
         if (disc > 0.0) {
             float sq = sqrt(disc);
-            float rSmall = (-B + sq) / A; // Smaller root because A < 0
-            float rLarge = (-B - sq) / A; // Larger root because A < 0
-            float fMin = (A * slabMin + 2.0 * B) * slabMin + C;
-            float fMax = (A * slabMax + 2.0 * B) * slabMax + C;
+            float invA = 1.0 / a;
+            float rSmall = (-b + sq) * invA; // Smaller root because a < 0
+            float rLarge = (-b - sq) * invA; // Larger root because a < 0
+            float fMin = (a * slabMin + 2.0 * b) * slabMin + c;
+            float fMax = (a * slabMax + 2.0 * b) * slabMax + c;
             if (fMin <= 0.0 && fMax <= 0.0) {
                 tEnter = slabMin;
                 tExit = slabMax;
@@ -154,36 +142,42 @@ void renderAnalyticalVolume() {
             }
         }
     } else {
-        if (abs(B) > 1e-6) {
-            float tRoot = -C / (2.0 * B);
-            if (B > 0.0) {
+        if (abs(b) > 1e-6) {
+            float tRoot = -c / (2.0 * b);
+            if (b > 0.0) {
                 tEnter = slabMin;
                 tExit = min(slabMax, tRoot);
             } else {
                 tEnter = max(slabMin, tRoot);
                 tExit = slabMax;
             }
-        } else if (C > 0.0) {
+        } else if (c > 0.0) {
             discard;
         }
     }
 
-    float pathLen = tExit - tEnter;
-    if (pathLen <= 1e-4) {
+    // Immediate early exit for occluded / zero-thickness rays BEFORE Schlick phase, quadrature, or Sampler2 taps
+    if (tExit <= tEnter + 0.001) {
         discard;
     }
+    float pathLen = tExit - tEnter;
 
-    // 3. Dual-lobe Henyey-Greenstein phase function (g1 = 0.58 forward scatter + g2 = -0.15 subtle back-scatter)
-    float cosTheta = dot(rayDir, D);
-    float cosScatter = -cosTheta; // +1 looking toward oncoming beam, -1 looking along beam from behind
-    const float g1 = 0.58;
-    const float g2 = -0.15;
-    float hgFwd = (1.0 - g1 * g1) / pow(max(0.05, 1.0 + g1 * g1 - 2.0 * g1 * cosScatter), 1.5);
-    float hgBack = (1.0 - g2 * g2) / pow(max(0.05, 1.0 + g2 * g2 - 2.0 * g2 * cosScatter), 1.5);
-    float rawPhase = 0.55 * hgFwd + 0.45 * hgBack;
-    float phase = 0.62 + 1.75 * (rawPhase / (rawPhase + 1.45));
+    // 3. Dual-lobe Schlick phase function (g1 = 0.58 forward scatter + g2 = -0.15 subtle back-scatter, zero pow())
+    // Exact same cosScatter sign convention (+1 looking toward oncoming beam, -1 looking along beam from behind)
+    float cosScatter = -d.z;
+    const float k1 = 0.791688;        // 1.55 * 0.58 - 0.55 * 0.58^3
+    const float oneMinusK1Sq = 0.373229;
+    const float k2 = -0.230644;       // 1.55 * (-0.15) - 0.55 * (-0.15)^3
+    const float oneMinusK2Sq = 0.946803;
+    float denom1 = max(1.0 - k1 * cosScatter, 0.05);
+    float denom2 = max(1.0 - k2 * cosScatter, 0.05);
+    float schlickFwd = oneMinusK1Sq / (12.5663706 * denom1 * denom1);
+    float schlickBack = oneMinusK2Sq / (12.5663706 * denom2 * denom2);
+    float rawPhase = 0.55 * schlickFwd + 0.45 * schlickBack;
+    // 0.1153873 == 1.45 / (4 * PI) -> matches original Henyey-Greenstein brightness curve within ~1%
+    float phase = 0.62 + 1.75 * (rawPhase / (rawPhase + 0.1153873));
 
-    // 4. Rich spectral color grading (zero milky/whitish washout)
+    // 4. Rich spectral color grading (preserved 1:1 — zero milky/whitish washout)
     float startMode = BeamMeta.x;
     float endMode = BeamMeta.y;
     float segIntensity = BeamMeta.z;
@@ -202,77 +196,97 @@ void renderAnalyticalVolume() {
         moteColor = mix(coreColor, vec3(1.0, 0.96, 0.88), 0.18);
     }
 
-    // 5. 10-step deterministic analytical path integration along [tEnter, tExit]
-    const int STEPS = 10;
-    float dt = pathLen / float(STEPS);
+    // 5. 4-point Gauss-Legendre analytical path quadrature in canonical cone space
+    // Exact for degree-7 polynomials with zero spatial grain/banding; native exp2() + gated throat cuts ALU by ~3x
+    const vec4 GL4_X = vec4(0.06943184, 0.33000948, 0.66999052, 0.93056816);
+    const vec4 GL4_W = vec4(0.17392742, 0.32607258, 0.32607258, 0.17392742);
     float impactFadeLen = min(1.5, segLen * 0.40);
+    float impactFadeStart = max(startDist, endDist - impactFadeLen);
     float lensStartLen = max(0.05, min(0.28, segLen * 0.15));
     float reflStartLen = max(0.05, min(0.35, segLen * 0.25));
-    vec3 accum = vec3(0.0);
+    float invSegLen = 1.0 / segLen;
+    float coreAccum = 0.0;
+    float haloAccum = 0.0;
 
-    for (int i = 0; i < STEPS; i++) {
-        float t = tEnter + (float(i) + 0.5) * dt;
-        vec3 Q = co + rayDir * t;
-        float z = dot(Q, D);
-        float dist = max(0.0, z - startDist);
-        float rCone = max(0.05, z * tanHalf);
-        float rPerp2 = max(0.0, dot(Q, Q) - z * z);
-        float u2 = rPerp2 / (rCone * rCone);
-        if (u2 >= 1.0) {
-            continue;
+    for (int i = 0; i < 4; i++) {
+        float t = tEnter + GL4_X[i] * pathLen;
+        vec3 q = o + d * t;
+        float z = q.z;
+        float zSafe = max(z, 1e-4);
+        float u2 = dot(q.xy, q.xy) / (zSafe * zSafe);
+        if (u2 < 1.0) {
+            float dist = max(0.0, z - startDist);
+            float rCone = max(0.05, z * tanHalf);
+
+            // Focused central core + soft outer penumbra tapering to exact 0.0 before the cone edge (native exp2)
+            float edgeMask = smoothstep(1.0, 0.58, u2);
+            float coreRad = exp2(-10.387404 * u2) * edgeMask;
+            float haloRad = exp2(-3.3181986 * u2) * smoothstep(1.0, 0.10, u2) * 0.44;
+
+            // Smooth start feather (lens exit / 0.35b bounce start / seamless glass splice)
+            float startFade;
+            if (startMode < 0.5) {
+                startFade = smoothstep(0.0, lensStartLen, dist);
+            } else if (startMode < 1.5) {
+                startFade = smoothstep(0.0, reflStartLen, dist);
+            } else {
+                startFade = 1.0;
+            }
+
+            // Smooth end feather (1.5b before hit surface / open-air sky dissolve / seamless glass splice)
+            float endFade;
+            if (hitSurfaceFlag > 0.5) {
+                endFade = smoothstep(endDist, impactFadeStart, z);
+            } else if (endMode < 0.5) {
+                endFade = smoothstep(1.0, 0.52, clamp(dist * invSegLen, 0.0, 1.0));
+            } else {
+                endFade = 1.0;
+            }
+
+            // Beer-Lambert exponential attenuation + gated 1.6-block near-lens throat boost + geometric flux spread
+            float beerLambert = exp2(-0.07502014 * dist);
+            float throat = 1.0;
+            if (startMode < 0.5 && dist < 2.0) {
+                throat = 1.0 + 1.35 * exp2(-1.6972883 * dist) * smoothstep(2.0, 0.0, dist);
+            }
+            float flux = 1.0 / (rCone + 0.45);
+            float camFade = smoothstep(0.15, 0.75, t);
+
+            float weight = startFade * endFade * beerLambert * throat * flux * camFade * GL4_W[i];
+            coreAccum += coreRad * weight;
+            haloAccum += haloRad * weight;
         }
-
-        // Focused central core + soft outer penumbra tapering to exact 0.0 before the cone edge
-        float edgeMask = smoothstep(1.0, 0.58, u2);
-        float coreRad = exp(-7.2 * u2) * edgeMask;
-        float haloRad = exp(-2.3 * u2) * smoothstep(1.0, 0.10, u2) * 0.44;
-
-        // Smooth start feather (lens exit / 0.35b bounce start / seamless glass splice)
-        float startFade;
-        if (startMode < 0.5) {
-            startFade = smoothstep(0.0, lensStartLen, dist);
-        } else if (startMode < 1.5) {
-            startFade = smoothstep(0.0, reflStartLen, dist);
-        } else {
-            startFade = 1.0;
-        }
-
-        // Smooth end feather (1.5b before hit surface / open-air sky dissolve / seamless glass splice)
-        float endFade;
-        if (hitSurfaceFlag > 0.5) {
-            endFade = smoothstep(endDist, max(startDist, endDist - impactFadeLen), z);
-        } else if (endMode < 0.5) {
-            endFade = smoothstep(1.0, 0.52, clamp(dist / segLen, 0.0, 1.0));
-        } else {
-            endFade = 1.0;
-        }
-
-        // Beer-Lambert exponential attenuation + 1.6-block near-lens beam throat boost + geometric flux spread
-        float beerLambert = exp(-0.052 * dist);
-        float throat = (startMode < 0.5)
-                ? (1.0 + 1.35 * exp(-dist / 0.85) * smoothstep(2.0, 0.0, dist))
-                : 1.0;
-        float flux = 1.0 / (rCone + 0.45);
-        float camFade = smoothstep(0.15, 0.75, t);
-
-        // Smooth 3D world-space air current wisps + delicate core-only floating dust motes (zero static/grain)
-        vec3 worldPos = CameraWorldPos + rayDir * t;
-        vec3 wispCoord = worldPos * 0.25 + vec3(BeamTime * 0.15, -BeamTime * 0.08, BeamTime * 0.10);
-        float wisp1 = valueNoise3D(wispCoord);
-        float wisp2 = valueNoise3D(worldPos * 0.50 + vec3(-BeamTime * 0.10, BeamTime * 0.12, 4.7));
-        float smoothWisp = wisp1 * 0.65 + wisp2 * 0.35;
-        float wispFactor = 0.84 + 0.16 * smoothWisp;
-
-        vec3 moteCoord = worldPos * 1.50 + vec3(BeamTime * 0.07, -BeamTime * 0.10, -BeamTime * 0.05);
-        float fine3DNoise = valueNoise3D(moteCoord);
-        float motes = pow(fine3DNoise, 16.0) * 0.35 * coreRad;
-
-        float weight = startFade * endFade * beerLambert * throat * flux * camFade * dt;
-        vec3 sampleRgb = (coreColor * coreRad + haloColor * haloRad) * wispFactor + moteColor * motes;
-        accum += sampleRgb * weight;
     }
 
-    vec3 scaled = accum * (0.36 * phase * segIntensity * AtmosphereFactor) * ColorModulator.rgb * ColorModulator.a;
+    coreAccum *= pathLen;
+    haloAccum *= pathLen;
+    if (coreAccum + haloAccum <= 1e-6) {
+        discard;
+    }
+
+    // 6. Pre-baked seamless 128x128 RGBA Noise LUT (Sampler2) evaluated ONCE outside the loop at tMid + 36-block mote LOD
+    // All UV scales are exact multiples of 1/256 so the 256-block CameraWorldPos wrap is 100% seamless
+    float tMid = 0.5 * (tEnter + tExit);
+    vec3 worldPosMid = CameraWorldPos + rayDir * tMid;
+    vec2 lutUv1 = worldPosMid.xz * 0.03125 + vec2(BeamTime * 0.018, BeamTime * 0.012) + worldPosMid.y * 0.0078125;
+    vec2 lutUv2 = worldPosMid.xy * 0.03125 + vec2(-BeamTime * 0.012, BeamTime * 0.015) + worldPosMid.z * 0.01171875;
+    vec4 lut1 = texture(Sampler2, lutUv1);
+    vec4 lut2 = texture(Sampler2, lutUv2);
+    float wisp1 = 0.5 * (lut1.r + lut2.r);
+    float wisp2 = 0.5 * (lut1.g + lut2.g);
+    float wispFactor = 0.84 + 0.16 * (wisp1 * 0.65 + wisp2 * 0.35);
+
+    float moteVal = 0.0;
+    if (tMid < 36.0) {
+        float moteFade = smoothstep(36.0, 26.0, tMid);
+        moteVal = (lut1.b * lut2.a) * 0.35 * moteFade;
+    }
+
+    vec3 accum = (coreColor * coreAccum + haloColor * haloAccum) * wispFactor
+               + moteColor * (coreAccum * moteVal);
+
+    // 0.375 calibrates 4-point Gauss-Legendre to match the prior 10-step tone-mapped RGB curve within ~1.6/255
+    vec3 scaled = accum * (0.375 * phase * segIntensity * AtmosphereFactor) * ColorModulator.rgb * ColorModulator.a;
     vec3 rgb = vec3(1.0) - exp(-max(scaled, vec3(0.0)));
 
     float lum = max(rgb.r, max(rgb.g, rgb.b));
@@ -288,6 +302,10 @@ void renderAnalyticalVolume() {
 }
 
 void main() {
+    if (ShaderMode > 1.5) {
+        renderLensHalationQuad();
+        return;
+    }
     if (ShaderMode > 0.5) {
         renderAnalyticalVolume();
         return;
