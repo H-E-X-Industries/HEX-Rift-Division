@@ -59,7 +59,7 @@ public final class LampOpticsHelper {
             TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "semi_reflective"));
 
     public static final float MIRROR_REFLECTIVITY = 0.92f;
-    public static final float SEMI_REFLECTIVE_REFLECTIVITY = 0.65f;
+    public static final float SEMI_REFLECTIVE_REFLECTIVITY = 0.62f;
     public static final float MIN_SPECULAR_REFLECTIVITY = 0.45f;
     public static final float REFRACTIVE_INDEX_AIR = 1.00f;
     public static final float REFRACTIVE_INDEX_WATER = 1.33f;
@@ -414,7 +414,7 @@ public final class LampOpticsHelper {
 
     /**
      * Data-driven specular reflectivity driven by {@code trd:mirrors} ({@code 0.92f}) and
-     * {@code trd:semi_reflective} ({@code 0.65f}) block tags. Always checks {@code MIRRORS} first.
+     * {@code trd:semi_reflective} ({@code 0.62f}) block tags. Always checks {@code MIRRORS} first.
      */
     public static float getSurfaceReflectivity(BlockState state) {
         if (state.is(Blocks.TINTED_GLASS)) {

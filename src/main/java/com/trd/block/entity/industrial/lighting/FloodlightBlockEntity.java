@@ -77,7 +77,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
 
     // Optics constants (shared by server lighting & client volumetric beam renderer)
     public static final int SECTOR_COUNT = 8;
-    public static final float CONE_DIVERGENCE_TAN = 0.14054f; // Exact tan(8.0°): cohesive industrial searchlight spread
+    public static final float CONE_DIVERGENCE_TAN = 0.10863f; // Exact tan(6.2°): balanced industrial floodlight (~22.7% narrower than 8.0°)
     private static final int TOTAL_RAYS = 1 + SECTOR_COUNT;   // 1 center + 8 symmetric outer rays at 45° increments
     private static final int OPTICS_REVALIDATE_INTERVAL = 20; // Staggered 20-tick server validation
     private static final int CLIENT_OPTICS_INTERVAL = 10;     // Lightweight staggered client sync validation (zero alloc)
@@ -90,9 +90,8 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
     private static final float MIN_BOUNCE_ENERGY = 0.20f;
     private static final float MIN_REMAINING_RANGE = 1.0f;
     private static final float MIN_SPECULAR_REFLECTIVITY = 0.45f; // Strictly tag-driven mirrors / semi-reflective surfaces
-    private static final float MAX_REFLECTED_DISTANCE = 28.0f;
-    private static final float REFL_CONE_TAN = CONE_DIVERGENCE_TAN * 0.65f;
-    private static final float REFL_MAX_VISUAL_RADIUS = 1.55f;
+    private static final float REFL_CONE_TAN = CONE_DIVERGENCE_TAN * 0.75f;
+    private static final float REFL_MAX_VISUAL_RADIUS = 4.50f;
     private static final float PRIMARY_MAX_VISUAL_RADIUS = 100.0f;
     public static final float DEFAULT_BEAM_R = 1.00f;
     public static final float DEFAULT_BEAM_G = 0.96f;
@@ -827,7 +826,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
             if (remainingRange <= 0.05f) {
                 break;
             }
-            float segMaxDist = (bounceCount > 0) ? Math.min(remainingRange, MAX_REFLECTED_DISTANCE) : remainingRange;
+            float segMaxDist = (bounceCount > 0) ? (remainingRange * curEnergy) : remainingRange;
             BeamSegment seg = this.beamSegments[this.beamSegmentCount];
             boolean canEmitMore = (this.beamSegmentCount + 1 < MAX_BEAM_SEGMENTS);
 
@@ -910,7 +909,9 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
                 // Inherit exact tinted RGB color across mirror/semi-reflective reflections!
                 curStartsAtLens = false;
                 curStartsAtGlass = false;
-                curStartRadius = Mth.clamp(LENS_VISUAL_RADIUS + curTraveled * CONE_DIVERGENCE_TAN * 0.35f, 0.24f, 0.85f);
+                // Continue smoothly from exact hit radius at the reflective surface (zero widening/pinching jump)
+                float hitRadius = Math.min(curStartRadius + exactDist * curConeTan, curMaxVisualRadius);
+                curStartRadius = Math.min(hitRadius, REFL_MAX_VISUAL_RADIUS);
                 curConeTan = REFL_CONE_TAN;
                 curMaxVisualRadius = REFL_MAX_VISUAL_RADIUS;
                 skipGlassX = skipGlassY = skipGlassZ = Integer.MIN_VALUE;
@@ -1849,7 +1850,7 @@ public class FloodlightBlockEntity extends BlockEntity implements IEnergyReceive
         if (base <= 0.0f) {
             return 0;
         }
-        float energyExp = inWater ? 0.45f : 0.55f;
+        float energyExp = inWater ? 0.45f : 1.00f;
         float energyScale = (float) Math.pow(Mth.clamp(energy, 0.0f, 1.0f), energyExp);
         float radialScale = isOuterRay ? OUTER_RAY_LIGHT_SCALE : 1.0f;
         float raw = base * energyScale * radialScale * warmupRatio;

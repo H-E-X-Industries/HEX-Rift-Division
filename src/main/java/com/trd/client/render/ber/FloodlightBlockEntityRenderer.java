@@ -1,15 +1,23 @@
 package com.trd.client.render.ber;
 
 import com.hex.hexrender.direct.HexIrisBridge;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import com.trd.block.basic.industrial.lighting.FloodlightBlock;
 import com.trd.block.entity.industrial.lighting.FloodlightBlockEntity;
 import com.trd.client.render.FlywheelFallbackHelper;
 import com.trd.client.render.flywheel.ModModels;
+import com.trd.main.MainRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -17,12 +25,23 @@ import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fStack;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.lwjgl.opengl.GL11;
+
+import java.util.ArrayList;
 
 /**
  * 3D Block Entity Renderer for industrial swiveling searchlights (Floodlight 2.0).
@@ -50,10 +69,16 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     private static final int HALOGEN_G_BYTE = 245;
     private static final int HALOGEN_B_BYTE = 217;
 
-    // 24 radial segments x 1 straight axial span (per-pixel GLSL / texture handles axial smoothness)
+    // Subtle warm halogen grading multiplier applied ONLY to neutral beams in the AFTER_LEVEL shaderpack pass
+    private static final float SHADER_HALOGEN_MULT_R = 1.00f;
+    private static final float SHADER_HALOGEN_MULT_G = 0.93f;
+    private static final float SHADER_HALOGEN_MULT_B = 0.78f;
+
+    // 24 radial segments for untouched vanilla (ShaderMode == 0.0); static 16-sided GPU VBO handles analytical volumes
     private static final int SIDES = 24;
     private static final int DISC_COUNT = 44;
     private static final float DISC_SPACING_POWER = 1.28f;
+    private static final float MIN_REFLECTED_VOLUME_ENERGY = 0.03f;
 
     // Path A (Vanilla GLSL): 3 concentric straight hollow frustums (NO_CULL -> halved per-face weight preserves exact 1x outside brightness)
     private static final float[] VANILLA_SHELL_RADII   = { 0.45f, 0.75f, 1.00f };
@@ -71,10 +96,10 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     private static final float DISC_TOTAL_SHADER_OPEN     = 0.30f;
 
     private static final float CONE_TAN = FloodlightBlockEntity.CONE_DIVERGENCE_TAN;
-    private static final float REFL_CONE_TAN = CONE_TAN * 0.65f;
+    private static final float REFL_CONE_TAN = CONE_TAN * 0.75f;
     private static final float MAX_PRIMARY_RADIUS = 100.0f;
-    private static final float REFL_MAX_RADIUS = 1.55f;
-    private static final float MAX_REFL_RANGE = 28.0f;
+    private static final float REFL_MAX_RADIUS = 4.50f;
+    private static final float MAX_REFL_RANGE = (float) FloodlightBlockEntity.MAX_DISTANCE;
     private static final float HIT_PLANE_BIAS = 0.04f;
 
     // Camera proximity fade applies ONLY when camera sits directly inside the tight beam core (< 0.50 blocks from axis)
@@ -107,6 +132,74 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     private static final float[] DISC_FRACS = new float[DISC_COUNT];
     private static final float[] DISC_DELTAS = new float[DISC_COUNT];
 
+    // Reusable per-frame queue & scratch math objects for shaderpack-active AFTER_LEVEL beam pass (0 heap allocs/frame)
+    private static final int MAX_QUEUED_SHADER_FLOODLIGHTS = 256;
+    private static final int MAX_VISIBLE_SEGMENTS = 128;
+    private static final ArrayList<FloodlightBlockEntity> QUEUED_SHADER_FLOODLIGHTS = new ArrayList<>(32);
+    private static final boolean[] QUEUED_HOUSING_VISIBLE = new boolean[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final BlockPos.MutableBlockPos SCRATCH_CAM_BLOCK_POS = new BlockPos.MutableBlockPos();
+    private static final Matrix4f SCRATCH_VIEW_PROJ = new Matrix4f();
+    // 5 normalized camera-relative frustum planes (Left, Right, Bottom, Top, Near) x 4 floats (nx, ny, nz, d)
+    private static final float[] FRUSTUM_PLANES = new float[20];
+    // Pre-allocated Structure-of-Arrays for visible analytical volume segments collected in visibility pre-pass (0 allocs)
+    private static final float[] VIS_APEX_X = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_APEX_Y = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_APEX_Z = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_AXIS_X = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_AXIS_Y = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_AXIS_Z = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_RX = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_RY = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_RZ = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_UX = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_UY = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_BASIS_UZ = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_TAN = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_START_DIST = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_END_DIST = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_HIT_FLAG = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_COL_R = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_COL_G = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_COL_B = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_START_MODE = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_END_MODE = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_INTENSITY = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_NEUTRAL_FLAG = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_Z0_APEX = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_Z1_APEX = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_R0 = new float[MAX_VISIBLE_SEGMENTS];
+    private static final float[] VIS_R1 = new float[MAX_VISIBLE_SEGMENTS];
+    private static final boolean[] VIS_OUTSIDE = new boolean[MAX_VISIBLE_SEGMENTS];
+    private static int visibleSegCount;
+    private static int visibleOutsideCount;
+    private static int visibleInsideCount;
+    // Pre-allocated Structure-of-Arrays for visible Lens Halation quads collected in Step 0 pre-pass (0 allocs)
+    private static final float[] VIS_HAL_CX = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_CY = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_CZ = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BRX = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BRY = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BRZ = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BUX = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BUY = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final float[] VIS_HAL_BUZ = new float[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final int[] VIS_HAL_R = new int[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final int[] VIS_HAL_G = new int[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final int[] VIS_HAL_B = new int[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static final int[] VIS_HAL_A = new int[MAX_QUEUED_SHADER_FLOODLIGHTS];
+    private static int visibleHalCount;
+    private static float blitMinX;
+    private static float blitMinY;
+    private static float blitMaxX;
+    private static float blitMaxY;
+    private static boolean blitFullScreen;
+    // Cached boxed sampler texture IDs -> zero per-frame Integer autoboxing in ShaderInstance.setSampler
+    private static int lastBoundDepthTexId = -1;
+    private static Integer cachedDepthTexBox;
+    private static int lastBoundLutTexId = -1;
+    private static Integer cachedLutTexBox;
+    private static FloodlightBlockEntityRenderer activeRenderer;
+
     // Reusable per-renderer scratch objects (single-threaded render thread -> zero heap allocations per frame)
     private final Quaternionf scratchMountQuat = new Quaternionf();
     private final Quaternionf scratchYawQuat = new Quaternionf();
@@ -132,24 +225,31 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     }
 
     public FloodlightBlockEntityRenderer(BlockEntityRendererProvider.Context context) {
+        activeRenderer = this;
     }
 
     @Override
     public void render(FloodlightBlockEntity be, float partialTick, PoseStack poseStack,
                        MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
         BlockState state = be.getBlockState();
+        boolean isLit = state.hasProperty(FloodlightBlock.LIT) && state.getValue(FloodlightBlock.LIT);
+        boolean flywheelActive = FlywheelFallbackHelper.isFlywheelActive(be.getLevel());
+        if (!isLit && flywheelActive) {
+            return;
+        }
+
         Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
                 ? state.getValue(FloodlightBlock.MOUNT_FACE)
                 : Direction.UP;
 
         float renderYaw = Mth.rotLerp(partialTick, be.prevYaw, be.yaw);
         float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
-        boolean isLit = state.hasProperty(FloodlightBlock.LIT) && state.getValue(FloodlightBlock.LIT);
         boolean shadowPass = HexIrisBridge.isShadowPassActive();
-        boolean flywheelActive = FlywheelFallbackHelper.isFlywheelActive(be.getLevel());
+        boolean shaderPackActive = !shadowPass && FloodlightBeamShaders.hasActiveShaderPack();
 
+        boolean renderArcNow = isLit && !shadowPass && !shaderPackActive;
         boolean useCustomShader = false;
-        if (!flywheelActive || (isLit && !shadowPass)) {
+        if (!flywheelActive || renderArcNow) {
             poseStack.pushPose();
 
             // 1. Align with MOUNT_FACE using the exact shared quaternion from FloodlightBlockEntity
@@ -182,9 +282,9 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                 FlywheelFallbackHelper.renderBakedModel(drumModel, poseStack, bufferSource, state, packedLight, packedOverlay);
             }
 
-            if (isLit && !shadowPass) {
+            if (renderArcNow) {
                 useCustomShader = FloodlightBeamShaders.useVanillaCustomShader();
-                renderElectricArc(poseStack, bufferSource, be, useCustomShader);
+                renderElectricArc(poseStack, bufferSource, be, useCustomShader, false);
             }
 
             // Return PoseStack to pure unrotated block-local space: (0, 0, 0) = be.getBlockPos()
@@ -195,17 +295,399 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
             return;
         }
 
+        // When an Iris shaderpack is active, defer electric arc & volumetric beam to Stage.AFTER_LEVEL
+        // (after finalizeLevelRendering() restores mainRenderTarget with preserved scene depth and disables
+        // shaderpack gbuffer overrides, bypassing gbuffers_spidereyes blend-off and a < 0.1 alpha discard).
+        if (shaderPackActive) {
+            activeRenderer = this;
+            if (QUEUED_SHADER_FLOODLIGHTS.size() < MAX_QUEUED_SHADER_FLOODLIGHTS && !QUEUED_SHADER_FLOODLIGHTS.contains(be)) {
+                QUEUED_SHADER_FLOODLIGHTS.add(be);
+            }
+            return;
+        }
+
+        Vec3 camWorld = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        renderBeamSegments(be, mountFace, renderYaw, renderPitch, partialTick, camWorld, poseStack, bufferSource, useCustomShader, false);
+    }
+
+    /**
+     * Renders ONLY the electric arc inside the parabolic reflector during Pass 1 of {@code AFTER_LEVEL}
+     * (batched across all front-facing visible floodlights; skips arcs completely occluded behind the metal drum).
+     */
+    private boolean renderPostLevelArcOnly(FloodlightBlockEntity be, float partialTick, Vec3 camWorld,
+                                           PoseStack poseStack, MultiBufferSource.BufferSource buffers,
+                                           boolean useCustomShader) {
+        BlockState state = be.getBlockState();
+        if (!state.hasProperty(FloodlightBlock.LIT) || !state.getValue(FloodlightBlock.LIT)) {
+            return false;
+        }
+        Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
+                ? state.getValue(FloodlightBlock.MOUNT_FACE)
+                : Direction.UP;
+        float renderYaw = Mth.rotLerp(partialTick, be.prevYaw, be.yaw);
+        float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
+
+        BlockPos bp = be.getBlockPos();
+        double relBaseX = bp.getX() - camWorld.x;
+        double relBaseY = bp.getY() - camWorld.y;
+        double relBaseZ = bp.getZ() - camWorld.z;
+
+        // Skip recessed internal arc when camera is strictly behind the opaque metal reflector drum
+        FloodlightBlockEntity.getBeamOrigin(BlockPos.ZERO, mountFace, renderYaw, renderPitch, scratchMountQuat, scratchOrigin);
+        FloodlightBlockEntity.computeBeamBasis(mountFace, renderYaw, renderPitch, scratchMountQuat, scratchDir, scratchRight, scratchUp);
+        float toCamX = (float) (-relBaseX) - scratchOrigin.x;
+        float toCamY = (float) (-relBaseY) - scratchOrigin.y;
+        float toCamZ = (float) (-relBaseZ) - scratchOrigin.z;
+        float camDistSq = toCamX * toCamX + toCamY * toCamY + toCamZ * toCamZ;
+        if (camDistSq > 1.0e-6f) {
+            float cosView = (toCamX * scratchDir.x + toCamY * scratchDir.y + toCamZ * scratchDir.z) / Mth.sqrt(camDistSq);
+            if (cosView <= -0.05f) {
+                return false;
+            }
+        }
+
+        poseStack.pushPose();
+        poseStack.translate(relBaseX, relBaseY, relBaseZ);
+        if (mountFace != Direction.UP) {
+            poseStack.translate(0.5f, 0.5f, 0.5f);
+            FloodlightBlockEntity.composeMountQuaternion(mountFace, scratchMountQuat);
+            poseStack.mulPose(scratchMountQuat);
+            poseStack.translate(-0.5f, -0.5f, -0.5f);
+        }
+        poseStack.translate(0.5f, 0.0f, 0.5f);
+        scratchYawQuat.identity().rotateY((float) Math.toRadians(180.0f - renderYaw));
+        poseStack.mulPose(scratchYawQuat);
+        poseStack.translate(-0.5f, 0.0f, -0.5f);
+        final float pivotY = FloodlightBlockEntity.DRUM_PIVOT_Y;
+        poseStack.translate(0.5f, pivotY, 0.5f);
+        scratchPitchQuat.identity().rotateX((float) Math.toRadians(renderPitch));
+        poseStack.mulPose(scratchPitchQuat);
+        poseStack.translate(-0.5f, -pivotY, -0.5f);
+        renderElectricArc(poseStack, buffers, be, useCustomShader, true);
+        poseStack.popPose();
+        return true;
+    }
+
+    /**
+     * Fallback post-level beam path used ONLY if {@code BEAM_SHADER == null}.
+     */
+    private void renderPostLevelFallbackBeam(FloodlightBlockEntity be, float partialTick, Vec3 camWorld,
+                                             PoseStack poseStack, MultiBufferSource.BufferSource buffers) {
+        BlockState state = be.getBlockState();
+        if (!state.hasProperty(FloodlightBlock.LIT) || !state.getValue(FloodlightBlock.LIT)) {
+            return;
+        }
+        Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
+                ? state.getValue(FloodlightBlock.MOUNT_FACE)
+                : Direction.UP;
+        float renderYaw = Mth.rotLerp(partialTick, be.prevYaw, be.yaw);
+        float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
+        BlockPos bp = be.getBlockPos();
+        poseStack.pushPose();
+        poseStack.translate(bp.getX() - camWorld.x, bp.getY() - camWorld.y, bp.getZ() - camWorld.z);
+        renderBeamSegments(be, mountFace, renderYaw, renderPitch, partialTick, camWorld, poseStack, buffers, false, true);
+        poseStack.popPose();
+    }
+
+    /**
+     * Pure-CPU zero-allocation visibility pre-pass: frustum-culls segments, determines outside/inside
+     * culling mode, records segment parameters into flat scratch arrays, and accumulates the tight 2D
+     * screen-space bounding rect for scissored depth blitting — BEFORE touching any GL state.
+     */
+    private void collectVisibleAnalyticalSegments(FloodlightBlockEntity be, float partialTick, Vec3 camWorld,
+                                                  int screenWidth, int screenHeight) {
+        BlockState state = be.getBlockState();
+        if (!state.hasProperty(FloodlightBlock.LIT) || !state.getValue(FloodlightBlock.LIT)) {
+            return;
+        }
+        float baseIntensity = be.getEffectiveLightLevel() / 15.0f;
+        if (baseIntensity <= 0.01f) {
+            return;
+        }
+        Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
+                ? state.getValue(FloodlightBlock.MOUNT_FACE)
+                : Direction.UP;
+        float renderYaw = Mth.rotLerp(partialTick, be.prevYaw, be.yaw);
+        float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
+
+        BlockPos bp = be.getBlockPos();
+        double relBaseX = bp.getX() - camWorld.x;
+        double relBaseY = bp.getY() - camWorld.y;
+        double relBaseZ = bp.getZ() - camWorld.z;
+
+        float primaryMaxRange = (float) FloodlightBlockEntity.MAX_DISTANCE;
+        int segCount = Math.min(be.beamSegmentCount, FloodlightBlockEntity.MAX_BEAM_SEGMENTS);
+        boolean isRotating = Math.abs(be.yaw - be.prevYaw) > 0.01f || Math.abs(be.pitch - be.prevPitch) > 0.01f;
+
+        if (segCount <= 0) {
+            float hitDist = be.getCenterDistance();
+            if (hitDist > 0.12f) {
+                int endMode = be.centerHitWall ? END_WALL : END_OPEN_AIR;
+                float segLen = be.centerHitWall ? hitDist : Math.min(hitDist, primaryMaxRange);
+                FloodlightBlockEntity.getBeamOrigin(BlockPos.ZERO, mountFace, renderYaw, renderPitch, scratchMountQuat, scratchOrigin);
+                FloodlightBlockEntity.computeBeamBasis(mountFace, renderYaw, renderPitch, scratchMountQuat, scratchDir, scratchRight, scratchUp);
+                recordVisibleAnalyticalSegment(
+                        relBaseX, relBaseY, relBaseZ,
+                        scratchOrigin.x, scratchOrigin.y, scratchOrigin.z,
+                        scratchDir.x, scratchDir.y, scratchDir.z,
+                        FloodlightBlockEntity.LENS_VISUAL_RADIUS,
+                        CONE_TAN,
+                        MAX_PRIMARY_RADIUS,
+                        segLen,
+                        START_LENS,
+                        endMode,
+                        HALOGEN_R, HALOGEN_G, HALOGEN_B,
+                        baseIntensity,
+                        screenWidth, screenHeight
+                );
+            }
+            return;
+        }
+
+        for (int i = 0; i < segCount; i++) {
+            if (visibleSegCount >= MAX_VISIBLE_SEGMENTS) {
+                return;
+            }
+            FloodlightBlockEntity.BeamSegment seg = be.beamSegments[i];
+            if (seg == null || seg.distance <= 0.05f || seg.intensity <= 0.02f) {
+                continue;
+            }
+            float segIntensity = baseIntensity * seg.intensity;
+            if (seg.isReflected && segIntensity < MIN_REFLECTED_VOLUME_ENERGY) {
+                continue;
+            }
+            if (segIntensity <= 0.015f) {
+                continue;
+            }
+
+            float ox, oy, oz;
+            if (seg.startsAtLens && !seg.endsAtGlass && isRotating) {
+                FloodlightBlockEntity.getBeamOrigin(BlockPos.ZERO, mountFace, renderYaw, renderPitch, scratchMountQuat, scratchOrigin);
+                FloodlightBlockEntity.computeBeamBasis(mountFace, renderYaw, renderPitch, scratchMountQuat, scratchDir, scratchRight, scratchUp);
+                ox = scratchOrigin.x;
+                oy = scratchOrigin.y;
+                oz = scratchOrigin.z;
+            } else {
+                scratchDir.set(seg.dirX, seg.dirY, seg.dirZ);
+                if (scratchDir.lengthSquared() < 1.0e-5f) {
+                    continue;
+                }
+                scratchDir.normalize();
+                ox = seg.originX;
+                oy = seg.originY;
+                oz = seg.originZ;
+            }
+
+            int startMode = seg.startsAtLens ? START_LENS : (seg.startsAtGlass ? START_GLASS : START_MIRROR);
+            int endMode = seg.endsAtGlass ? END_GLASS : (seg.hitWall ? END_WALL : END_OPEN_AIR);
+            float segMaxRange = seg.isReflected ? MAX_REFL_RANGE : primaryMaxRange;
+            float segLen = Math.min(seg.distance, segMaxRange);
+
+            recordVisibleAnalyticalSegment(
+                    relBaseX, relBaseY, relBaseZ,
+                    ox, oy, oz,
+                    scratchDir.x, scratchDir.y, scratchDir.z,
+                    seg.startRadius,
+                    seg.coneTan,
+                    seg.maxVisualRadius,
+                    segLen,
+                    startMode,
+                    endMode,
+                    seg.r, seg.g, seg.b,
+                    segIntensity,
+                    screenWidth, screenHeight
+            );
+        }
+    }
+
+    private void recordVisibleAnalyticalSegment(double relBaseX, double relBaseY, double relBaseZ,
+                                                float ox, float oy, float oz,
+                                                float dx, float dy, float dz,
+                                                float rStart, float coneTan, float maxVisualRadius,
+                                                float segLen, int startMode, int endMode,
+                                                float beamR, float beamG, float beamB,
+                                                float intensity, int screenWidth, int screenHeight) {
+        if (visibleSegCount >= MAX_VISIBLE_SEGMENTS || segLen <= 0.05f || intensity <= 0.005f) {
+            return;
+        }
+
+        // Expand analytical outer cone slightly (1.25x) so core sits at exact coneTan and outer penumbra reaches 0 cleanly
+        float clampedStartR = Math.min(rStart, maxVisualRadius);
+        float analyticalTan = Math.max(0.02f, coneTan * 1.25f);
+        float invTan = 1.0f / analyticalTan;
+        float startDist = Math.max(0.15f, clampedStartR * invTan);
+        float endDist = startDist + segLen;
+
+        // Compact convex 16-sided bounding frustum strictly enclosing the circular analytical cone
+        // z0 = -0.04f keeps >= 0.10f clearance from the startDist - 0.14f OUTSIDE trigger (> 0.05f MC near plane)
+        float z0 = -0.04f;
+        float z1 = segLen + 0.12f;
+        float r0 = Math.max(0.26f, clampedStartR * 1.08f + 0.06f);
+        float r1 = (clampedStartR + segLen * analyticalTan) * 1.06f + 0.12f;
+
+        float wC0x = (float) (relBaseX + ox + dx * z0);
+        float wC0y = (float) (relBaseY + oy + dy * z0);
+        float wC0z = (float) (relBaseZ + oz + dz * z0);
+        float wC1x = (float) (relBaseX + ox + dx * z1);
+        float wC1y = (float) (relBaseY + oy + dy * z1);
+        float wC1z = (float) (relBaseZ + oz + dz * z1);
+
+        // Zero-allocation view-frustum / behind-camera rejection in camera-relative world space
+        if (!isFrustumSegmentVisible(wC0x, wC0y, wC0z, r0, wC1x, wC1y, wC1z, r1)) {
+            return;
+        }
+
+        // Exact camera-relative virtual cone apex computed in 64-bit double to prevent jitter at large world coords
+        float apexX = (float) (relBaseX + ox - dx * startDist);
+        float apexY = (float) (relBaseY + oy - dy * startDist);
+        float apexZ = (float) (relBaseZ + oz - dz * startDist);
+
+        // Strictly right-handed orthonormal basis (R, U, D) with cross(R, U) == +D
+        scratchDir.set(dx, dy, dz);
+        if (Math.abs(dy) < 0.92f) {
+            scratchUp.set(0.0f, 1.0f, 0.0f);
+        } else {
+            scratchUp.set(1.0f, 0.0f, 0.0f);
+        }
+        scratchRight.set(scratchUp).cross(scratchDir).normalize();
+        scratchUp.set(scratchDir).cross(scratchRight).normalize();
+        float rx = scratchRight.x, ry = scratchRight.y, rz = scratchRight.z;
+        float ux = scratchUp.x, uy = scratchUp.y, uz = scratchUp.z;
+
+        // Keep camera strictly in OUTSIDE mode (hardware Early-Z LEQUAL) whenever standing behind the solid metal drum
+        // (startDist - 0.14f gives 0.10b clearance to z0 = -0.04f), with modest 0.25f radial & far-cap margins
+        float camAxial = -(apexX * dx + apexY * dy + apexZ * dz);
+        float camProjR = -(apexX * rx + apexY * ry + apexZ * rz);
+        float camProjU = -(apexX * ux + apexY * uy + apexZ * uz);
+        float camRadialSq = camProjR * camProjR + camProjU * camProjU;
+        float coneRadiusAtProj = Math.max(clampedStartR, camAxial * analyticalTan);
+        float tMesh = Mth.clamp((camAxial - startDist - z0) / Math.max(0.01f, z1 - z0), 0.0f, 1.0f);
+        float meshRadiusAtProj = r0 + (r1 - r0) * tMesh;
+        float safeRadius = Math.max(coneRadiusAtProj, meshRadiusAtProj) + 0.25f;
+        boolean cameraOutside = (camAxial < startDist - 0.14f)
+                || (camAxial > endDist + 0.25f)
+                || (camRadialSq > safeRadius * safeRadius);
+
+        // Accumulate tight 2D screen-space bounding rect for scissored depth blit
+        if (!cameraOutside) {
+            blitFullScreen = true;
+        } else if (!blitFullScreen) {
+            accumulateProjectedFrustumBounds(wC0x, wC0y, wC0z, r0, wC1x, wC1y, wC1z, r1,
+                    rx, ry, rz, ux, uy, uz, screenWidth, screenHeight);
+        }
+
+        int idx = visibleSegCount++;
+        VIS_APEX_X[idx] = apexX;
+        VIS_APEX_Y[idx] = apexY;
+        VIS_APEX_Z[idx] = apexZ;
+        VIS_AXIS_X[idx] = dx;
+        VIS_AXIS_Y[idx] = dy;
+        VIS_AXIS_Z[idx] = dz;
+        VIS_BASIS_RX[idx] = rx * invTan;
+        VIS_BASIS_RY[idx] = ry * invTan;
+        VIS_BASIS_RZ[idx] = rz * invTan;
+        VIS_BASIS_UX[idx] = ux * invTan;
+        VIS_BASIS_UY[idx] = uy * invTan;
+        VIS_BASIS_UZ[idx] = uz * invTan;
+        VIS_TAN[idx] = analyticalTan;
+        VIS_START_DIST[idx] = startDist;
+        VIS_END_DIST[idx] = endDist;
+        VIS_HIT_FLAG[idx] = (endMode == END_WALL) ? 1.0f : 0.0f;
+        VIS_COL_R[idx] = beamR;
+        VIS_COL_G[idx] = beamG;
+        VIS_COL_B[idx] = beamB;
+        VIS_START_MODE[idx] = (float) startMode;
+        VIS_END_MODE[idx] = (float) endMode;
+        VIS_INTENSITY[idx] = intensity;
+        VIS_NEUTRAL_FLAG[idx] = isNeutralBeamColor(beamR, beamG, beamB) ? 1.0f : 0.0f;
+        VIS_Z0_APEX[idx] = startDist + z0;
+        VIS_Z1_APEX[idx] = startDist + z1;
+        VIS_R0[idx] = r0;
+        VIS_R1[idx] = r1;
+        VIS_OUTSIDE[idx] = cameraOutside;
+        if (cameraOutside) {
+            visibleOutsideCount++;
+        } else {
+            visibleInsideCount++;
+        }
+    }
+
+    private static void accumulateProjectedFrustumBounds(float c0x, float c0y, float c0z, float r0,
+                                                         float c1x, float c1y, float c1z, float r1,
+                                                         float rx, float ry, float rz,
+                                                         float ux, float uy, float uz,
+                                                         int screenWidth, int screenHeight) {
+        // Project the 8 bounding box corners enclosing both end discs (c0 +/- r0*R +/- r0*U, c1 +/- r1*R +/- r1*U)
+        float rx0 = rx * r0, ry0 = ry * r0, rz0 = rz * r0;
+        float ux0 = ux * r0, uy0 = uy * r0, uz0 = uz * r0;
+        if (!projectPointToBlitRect(c0x - rx0 - ux0, c0y - ry0 - uy0, c0z - rz0 - uz0, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c0x + rx0 - ux0, c0y + ry0 - uy0, c0z + rz0 - uz0, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c0x + rx0 + ux0, c0y + ry0 + uy0, c0z + rz0 + uz0, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c0x - rx0 + ux0, c0y - ry0 + uy0, c0z - rz0 + uz0, screenWidth, screenHeight)) {
+            blitFullScreen = true;
+            return;
+        }
+        float rx1 = rx * r1, ry1 = ry * r1, rz1 = rz * r1;
+        float ux1 = ux * r1, uy1 = uy * r1, uz1 = uz * r1;
+        if (!projectPointToBlitRect(c1x - rx1 - ux1, c1y - ry1 - uy1, c1z - rz1 - uz1, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c1x + rx1 - ux1, c1y + ry1 - uy1, c1z + rz1 - uz1, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c1x + rx1 + ux1, c1y + ry1 + uy1, c1z + rz1 + uz1, screenWidth, screenHeight)
+                || !projectPointToBlitRect(c1x - rx1 + ux1, c1y - ry1 + uy1, c1z - rz1 + uz1, screenWidth, screenHeight)) {
+            blitFullScreen = true;
+        }
+    }
+
+    private static boolean projectPointToBlitRect(float px, float py, float pz, int screenWidth, int screenHeight) {
+        Matrix4f m = SCRATCH_VIEW_PROJ;
+        float clipW = m.m03() * px + m.m13() * py + m.m23() * pz + m.m33();
+        if (clipW <= 0.08f) {
+            return false; // Crosses near plane -> fall back conservatively to full-screen depth blit
+        }
+        float invW = 1.0f / clipW;
+        float clipX = m.m00() * px + m.m10() * py + m.m20() * pz + m.m30();
+        float clipY = m.m01() * px + m.m11() * py + m.m21() * pz + m.m31();
+        float sx = (clipX * invW * 0.5f + 0.5f) * screenWidth;
+        float sy = (clipY * invW * 0.5f + 0.5f) * screenHeight;
+        if (sx < blitMinX) blitMinX = sx;
+        if (sx > blitMaxX) blitMaxX = sx;
+        if (sy < blitMinY) blitMinY = sy;
+        if (sy > blitMaxY) blitMaxY = sy;
+        return true;
+    }
+
+    private static void uploadVisibleSegment(int idx) {
+        FloodlightBeamShaders.uploadAnalyticalSegmentUniforms(
+                VIS_APEX_X[idx], VIS_APEX_Y[idx], VIS_APEX_Z[idx],
+                VIS_AXIS_X[idx], VIS_AXIS_Y[idx], VIS_AXIS_Z[idx],
+                VIS_BASIS_RX[idx], VIS_BASIS_RY[idx], VIS_BASIS_RZ[idx],
+                VIS_BASIS_UX[idx], VIS_BASIS_UY[idx], VIS_BASIS_UZ[idx],
+                VIS_TAN[idx], VIS_START_DIST[idx], VIS_END_DIST[idx], VIS_HIT_FLAG[idx],
+                VIS_COL_R[idx], VIS_COL_G[idx], VIS_COL_B[idx],
+                VIS_START_MODE[idx], VIS_END_MODE[idx], VIS_INTENSITY[idx], VIS_NEUTRAL_FLAG[idx],
+                VIS_Z0_APEX[idx], VIS_Z1_APEX[idx], VIS_R0[idx], VIS_R1[idx]
+        );
+    }
+
+    private void renderBeamSegments(FloodlightBlockEntity be, Direction mountFace,
+                                    float renderYaw, float renderPitch, float partialTick, Vec3 camWorld,
+                                    PoseStack poseStack, MultiBufferSource bufferSource,
+                                    boolean useCustomShader, boolean postLevelShaderPass) {
         float baseIntensity = be.getEffectiveLightLevel() / 15.0f;
         if (baseIntensity <= 0.01f) {
             return;
         }
 
-        // Rain atmospheric scatter boost: 1.0 + 0.35 * rain
-        float rain = (be.getLevel() != null) ? Mth.clamp(be.getLevel().getRainLevel(partialTick), 0.0f, 1.0f) : 0.0f;
-        float weatherBoost = 1.0f + 0.35f * rain;
+        // Rain atmospheric scatter boost: vanilla scales here (1.0 + 0.35 * rain);
+        // shaderpack AFTER_LEVEL custom shader handles night + rain/thunder via AtmosphereFactor uniform
+        float weatherBoost;
+        if (postLevelShaderPass && useCustomShader) {
+            weatherBoost = 1.0f;
+        } else {
+            float rain = (be.getLevel() != null) ? Mth.clamp(be.getLevel().getRainLevel(partialTick), 0.0f, 1.0f) : 0.0f;
+            weatherBoost = 1.0f + 0.35f * rain;
+        }
 
         // Exact camera position in unrotated block-local space: camLocal = cameraPos - blockOrigin (0 allocations)
-        Vec3 camWorld = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
         BlockPos bp = be.getBlockPos();
         float camLocalX = (float) (camWorld.x - bp.getX());
         float camLocalY = (float) (camWorld.y - bp.getY());
@@ -242,7 +724,8 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                         be.centerHitNx, be.centerHitNy, be.centerHitNz,
                         HALOGEN_R, HALOGEN_G, HALOGEN_B,
                         baseIntensity * weatherBoost,
-                        useCustomShader
+                        useCustomShader,
+                        postLevelShaderPass
                 );
             }
             return;
@@ -308,7 +791,8 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                     seg.hitNx, seg.hitNy, seg.hitNz,
                     seg.r, seg.g, seg.b,
                     segIntensity,
-                    useCustomShader
+                    useCustomShader,
+                    postLevelShaderPass
             );
         }
     }
@@ -330,9 +814,18 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                                            int startMode, int endMode, boolean hitWall,
                                            float hitNx, float hitNy, float hitNz,
                                            float beamR, float beamG, float beamB,
-                                           float intensity, boolean useCustomShader) {
+                                           float intensity, boolean useCustomShader,
+                                           boolean postLevelShaderPass) {
         if (segLen <= 0.05f || intensity <= 0.005f) {
             return;
+        }
+
+        // Shaderpack AFTER_LEVEL pass ONLY: warm neutral halogen beams to match Photon/Complementary blocklight
+        // while keeping stained-glass tinted beams purely colored
+        if (postLevelShaderPass && isNeutralBeamColor(beamR, beamG, beamB)) {
+            beamR *= SHADER_HALOGEN_MULT_R;
+            beamG *= SHADER_HALOGEN_MULT_G;
+            beamB *= SHADER_HALOGEN_MULT_B;
         }
 
         // Camera position relative to beam axis
@@ -436,7 +929,11 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
         // 1. CONCENTRIC STRAIGHT HOLLOW FRUSTUMS (NO_CULL both faces, hit-plane clipped)
         // =========================================================================
         if (coneWeight > 0.01f && coneEffectiveIntensity > 0.005f) {
-            VertexConsumer coneConsumer = bufferSource.getBuffer(FloodlightBeamShaders.coneType(useCustomShader));
+            VertexConsumer coneConsumer = bufferSource.getBuffer(
+                    postLevelShaderPass
+                            ? FloodlightBeamShaders.postConeType(useCustomShader)
+                            : FloodlightBeamShaders.coneType(useCustomShader)
+            );
             float[] shellRadii = useCustomShader ? VANILLA_SHELL_RADII : SHADER_SHELL_RADII;
             float[] shellWeights = useCustomShader ? VANILLA_SHELL_WEIGHTS : SHADER_SHELL_WEIGHTS;
 
@@ -738,7 +1235,11 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
                 }
 
                 if (discConsumer == null) {
-                    discConsumer = bufferSource.getBuffer(FloodlightBeamShaders.discType(useCustomShader));
+                    discConsumer = bufferSource.getBuffer(
+                            postLevelShaderPass
+                                    ? FloodlightBeamShaders.postDiscType(useCustomShader)
+                                    : FloodlightBeamShaders.discType(useCustomShader)
+                    );
                 }
 
                 float rrx = rx * rad, rry = ry * rad, rrz = rz * rad;
@@ -851,11 +1352,238 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     }
 
     /**
+     * Pure-CPU Step 0 pre-pass for Lens Halation: culls rear-facing lenses ({@code cosView <= 0.02f}) and
+     * off-screen lenses, storing camera-relative quad parameters in flat scratch arrays for Pass 3 direct
+     * {@code LEQUAL_DEPTH_TEST} rendering on {@code MainRenderTarget} (0 allocs).
+     */
+    private void collectVisibleHalation(FloodlightBlockEntity be, float partialTick, Vec3 camWorld,
+                                        float atmosphereFactor, boolean useCustomShader) {
+        if (visibleHalCount >= MAX_QUEUED_SHADER_FLOODLIGHTS) {
+            return;
+        }
+        BlockState state = be.getBlockState();
+        if (!state.hasProperty(FloodlightBlock.LIT) || !state.getValue(FloodlightBlock.LIT)) {
+            return;
+        }
+        float baseIntensity = be.getEffectiveLightLevel() / 15.0f;
+        if (baseIntensity <= 0.01f) {
+            return;
+        }
+
+        Direction mountFace = state.hasProperty(FloodlightBlock.MOUNT_FACE)
+                ? state.getValue(FloodlightBlock.MOUNT_FACE)
+                : Direction.UP;
+        float renderYaw = Mth.rotLerp(partialTick, be.prevYaw, be.yaw);
+        float renderPitch = Mth.lerp(partialTick, be.prevPitch, be.pitch);
+
+        BlockPos bp = be.getBlockPos();
+        double relBaseX = bp.getX() - camWorld.x;
+        double relBaseY = bp.getY() - camWorld.y;
+        double relBaseZ = bp.getZ() - camWorld.z;
+        float camLocalX = (float) (-relBaseX);
+        float camLocalY = (float) (-relBaseY);
+        float camLocalZ = (float) (-relBaseZ);
+
+        // Exact lens aperture origin & forward direction (smoothly interpolated when rotating)
+        FloodlightBlockEntity.getBeamOrigin(BlockPos.ZERO, mountFace, renderYaw, renderPitch, scratchMountQuat, scratchOrigin);
+        FloodlightBlockEntity.computeBeamBasis(mountFace, renderYaw, renderPitch, scratchMountQuat, scratchDir, scratchRight, scratchUp);
+        float ox = scratchOrigin.x;
+        float oy = scratchOrigin.y;
+        float oz = scratchOrigin.z;
+        float dx = scratchDir.x;
+        float dy = scratchDir.y;
+        float dz = scratchDir.z;
+
+        float toCamX = camLocalX - ox;
+        float toCamY = camLocalY - oy;
+        float toCamZ = camLocalZ - oz;
+        float camDist = Mth.sqrt(toCamX * toCamX + toCamY * toCamY + toCamZ * toCamZ);
+        if (camDist < 0.20f) {
+            return;
+        }
+        float invDist = 1.0f / camDist;
+        float vx = toCamX * invDist;
+        float vy = toCamY * invDist;
+        float vz = toCamZ * invDist;
+
+        // Strictly cull Lens Halation when camera is behind or flush with the rear of the lens drum (cosView <= 0.02)
+        float cosView = vx * dx + vy * dy + vz * dz;
+        if (cosView <= 0.02f) {
+            return;
+        }
+        float angleFade = smoothstep(0.02f, 0.48f, cosView);
+        float onAxisLift = 0.72f + 0.28f * smoothstep(0.35f, 0.96f, cosView);
+        float nearFade = smoothstep(0.20f, 0.85f, camDist);
+        float atmoScale = Mth.clamp(atmosphereFactor, 0.65f, 1.25f);
+        float halationStrength = baseIntensity * angleFade * onAxisLift * nearFade * atmoScale;
+        if (halationStrength <= 0.005f) {
+            return;
+        }
+
+        // Pull slightly toward camera (avoids bezel z-fighting while remaining occluded by 2x2 min-depth in Sampler0)
+        float pull = Math.min(0.18f, camDist * 0.10f);
+        float wCx = (float) (relBaseX + ox + vx * pull);
+        float wCy = (float) (relBaseY + oy + vy * pull);
+        float wCz = (float) (relBaseZ + oz + vz * pull);
+        float outerRadius = Mth.clamp(0.42f + camDist * 0.025f, 0.42f, 1.15f);
+
+        // Zero-allocation view-frustum rejection
+        if (!isSphereVisible(wCx, wCy, wCz, outerRadius)) {
+            return;
+        }
+
+        // Pick seg0 tint (so stained glass touching the lens tints halation too) and warm neutral beams
+        float halR = HALOGEN_R;
+        float halG = HALOGEN_G;
+        float halB = HALOGEN_B;
+        if (be.beamSegmentCount > 0 && be.beamSegments[0] != null) {
+            FloodlightBlockEntity.BeamSegment seg0 = be.beamSegments[0];
+            halR = seg0.r;
+            halG = seg0.g;
+            halB = seg0.b;
+        }
+        if (isNeutralBeamColor(halR, halG, halB)) {
+            halR *= SHADER_HALOGEN_MULT_R;
+            halG *= SHADER_HALOGEN_MULT_G;
+            halB *= SHADER_HALOGEN_MULT_B;
+        }
+
+        // Camera-facing orthonormal billboard basis scaled by outerRadius (zero heap allocations)
+        scratchDir.set(vx, vy, vz);
+        if (Math.abs(vy) < 0.95f) {
+            scratchUp.set(0.0f, 1.0f, 0.0f);
+        } else {
+            scratchUp.set(1.0f, 0.0f, 0.0f);
+        }
+        scratchRight.set(scratchUp).cross(scratchDir).normalize();
+        scratchUp.set(scratchDir).cross(scratchRight).normalize();
+        float brx = scratchRight.x * outerRadius, bry = scratchRight.y * outerRadius, brz = scratchRight.z * outerRadius;
+        float bux = scratchUp.x * outerRadius, buy = scratchUp.y * outerRadius, buz = scratchUp.z * outerRadius;
+
+        int idx = visibleHalCount++;
+        VIS_HAL_CX[idx] = wCx;
+        VIS_HAL_CY[idx] = wCy;
+        VIS_HAL_CZ[idx] = wCz;
+        VIS_HAL_BRX[idx] = brx;
+        VIS_HAL_BRY[idx] = bry;
+        VIS_HAL_BRZ[idx] = brz;
+        VIS_HAL_BUX[idx] = bux;
+        VIS_HAL_BUY[idx] = buy;
+        VIS_HAL_BUZ[idx] = buz;
+        VIS_HAL_R[idx] = Mth.clamp(Math.round(halR * 255.0f), 0, 255);
+        VIS_HAL_G[idx] = Mth.clamp(Math.round(halG * 255.0f), 0, 255);
+        VIS_HAL_B[idx] = Mth.clamp(Math.round(halB * 255.0f), 0, 255);
+        // Pack halationStrength / 1.5f so rain/thunderstorm strengths up to 1.25 never saturate at 255
+        VIS_HAL_A[idx] = useCustomShader
+                ? Mth.clamp(Math.round((halationStrength / 1.5f) * 255.0f), 0, 255)
+                : Mth.clamp(Math.round(0.36f * halationStrength * 255.0f), 0, 255);
+    }
+
+    private static void emitCollectedHalations(PoseStack poseStack, MultiBufferSource.BufferSource buffers,
+                                               boolean useCustomShader) {
+        if (visibleHalCount <= 0) {
+            return;
+        }
+        poseStack.pushPose();
+        poseStack.setIdentity();
+        PoseStack.Pose pose = poseStack.last();
+        Matrix4f mat = pose.pose();
+        VertexConsumer consumer = buffers.getBuffer(
+                useCustomShader ? FloodlightBeamShaders.postHalationType() : FloodlightBeamShaders.postDiscType(false)
+        );
+        for (int i = 0; i < visibleHalCount; i++) {
+            float cx = VIS_HAL_CX[i], cy = VIS_HAL_CY[i], cz = VIS_HAL_CZ[i];
+            float brx = VIS_HAL_BRX[i], bry = VIS_HAL_BRY[i], brz = VIS_HAL_BRZ[i];
+            float bux = VIS_HAL_BUX[i], buy = VIS_HAL_BUY[i], buz = VIS_HAL_BUZ[i];
+            int rByte = VIS_HAL_R[i], gByte = VIS_HAL_G[i], bByte = VIS_HAL_B[i], aByte = VIS_HAL_A[i];
+
+            emitBeamVertex(consumer, pose, mat, cx - brx - bux, cy - bry - buy, cz - brz - buz,
+                    rByte, gByte, bByte, aByte, 0.0f, 0.0f, 0, 0, 0.0f, 1.0f, 0.0f, useCustomShader);
+            emitBeamVertex(consumer, pose, mat, cx + brx - bux, cy + bry - buy, cz + brz - buz,
+                    rByte, gByte, bByte, aByte, 1.0f, 0.0f, 0, 0, 0.0f, 1.0f, 0.0f, useCustomShader);
+            emitBeamVertex(consumer, pose, mat, cx + brx + bux, cy + bry + buy, cz + brz + buz,
+                    rByte, gByte, bByte, aByte, 1.0f, 1.0f, 0, 0, 0.0f, 1.0f, 0.0f, useCustomShader);
+            emitBeamVertex(consumer, pose, mat, cx - brx + bux, cy - bry + buy, cz - brz + buz,
+                    rByte, gByte, bByte, aByte, 0.0f, 1.0f, 0, 0, 0.0f, 1.0f, 0.0f, useCustomShader);
+        }
+        poseStack.popPose();
+    }
+
+    private static void extractFrustumPlanes(Matrix4f proj, Matrix4f modelView) {
+        SCRATCH_VIEW_PROJ.set(proj).mul(modelView);
+        Matrix4f m = SCRATCH_VIEW_PROJ;
+        // Left: w + x >= 0
+        setNormalizedPlane(0, m.m03() + m.m00(), m.m13() + m.m10(), m.m23() + m.m20(), m.m33() + m.m30());
+        // Right: w - x >= 0
+        setNormalizedPlane(1, m.m03() - m.m00(), m.m13() - m.m10(), m.m23() - m.m20(), m.m33() - m.m30());
+        // Bottom: w + y >= 0
+        setNormalizedPlane(2, m.m03() + m.m01(), m.m13() + m.m11(), m.m23() + m.m21(), m.m33() + m.m31());
+        // Top: w - y >= 0
+        setNormalizedPlane(3, m.m03() - m.m01(), m.m13() - m.m11(), m.m23() - m.m21(), m.m33() - m.m31());
+        // Near: w + z >= 0
+        setNormalizedPlane(4, m.m03() + m.m02(), m.m13() + m.m12(), m.m23() + m.m22(), m.m33() + m.m32());
+    }
+
+    private static void setNormalizedPlane(int idx, float nx, float ny, float nz, float d) {
+        float lenSq = nx * nx + ny * ny + nz * nz;
+        float invLen = lenSq > 1.0e-12f ? (1.0f / Mth.sqrt(lenSq)) : 0.0f;
+        int o = idx * 4;
+        FRUSTUM_PLANES[o]     = nx * invLen;
+        FRUSTUM_PLANES[o + 1] = ny * invLen;
+        FRUSTUM_PLANES[o + 2] = nz * invLen;
+        FRUSTUM_PLANES[o + 3] = d * invLen;
+    }
+
+    private static boolean isFrustumSegmentVisible(float c0x, float c0y, float c0z, float r0,
+                                                   float c1x, float c1y, float c1z, float r1) {
+        final float margin = 0.50f;
+        float rad0 = r0 + margin;
+        float rad1 = r1 + margin;
+        for (int i = 0; i < 20; i += 4) {
+            float nx = FRUSTUM_PLANES[i];
+            float ny = FRUSTUM_PLANES[i + 1];
+            float nz = FRUSTUM_PLANES[i + 2];
+            float d  = FRUSTUM_PLANES[i + 3];
+            float dist0 = nx * c0x + ny * c0y + nz * c0z + d;
+            float dist1 = nx * c1x + ny * c1y + nz * c1z + d;
+            if (dist0 < -rad0 && dist1 < -rad1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSphereVisible(float cx, float cy, float cz, float radius) {
+        final float rad = radius + 0.25f;
+        for (int i = 0; i < 20; i += 4) {
+            float dist = FRUSTUM_PLANES[i] * cx
+                    + FRUSTUM_PLANES[i + 1] * cy
+                    + FRUSTUM_PLANES[i + 2] * cz
+                    + FRUSTUM_PLANES[i + 3];
+            if (dist < -rad) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isNeutralBeamColor(float r, float g, float b) {
+        return Math.abs(r - HALOGEN_R) < 0.015f
+                && Math.abs(g - HALOGEN_G) < 0.015f
+                && Math.abs(b - HALOGEN_B) < 0.015f;
+    }
+
+    /**
      * Compact, subtle incandescent arc inside the parabolic reflector (kept small so it never plugs the lens).
      */
     private void renderElectricArc(PoseStack poseStack, MultiBufferSource bufferSource,
-                                   FloodlightBlockEntity be, boolean useCustomShader) {
-        VertexConsumer consumer = bufferSource.getBuffer(FloodlightBeamShaders.arcType(useCustomShader));
+                                   FloodlightBlockEntity be, boolean useCustomShader,
+                                   boolean postLevelShaderPass) {
+        VertexConsumer consumer = bufferSource.getBuffer(
+                postLevelShaderPass
+                        ? FloodlightBeamShaders.postArcType(useCustomShader)
+                        : FloodlightBeamShaders.arcType(useCustomShader)
+        );
         float arcX = 0.5f;
         float arcY = FloodlightBlockEntity.DRUM_PIVOT_Y;
         float arcZ = 0.395f;
@@ -958,5 +1686,301 @@ public class FloodlightBlockEntityRenderer implements BlockEntityRenderer<Floodl
     @Override
     public AABB getRenderBoundingBox(FloodlightBlockEntity be) {
         return be.getRenderBoundingBox();
+    }
+
+    /**
+     * Post-level volumetric beam renderer for active Iris/shaderpack sessions.
+     * Runs at {@link RenderLevelStageEvent.Stage#AFTER_LEVEL} after Iris {@code finalizeLevelRendering()}
+     * finishes all deferred/composite/final passes and preserves the 3D scene depth buffer in
+     * {@code mainRenderTarget}, allowing our per-pixel GLSL {@code trd:floodlight_beam} shader to blend
+     * additively with full depth occlusion and zero shaderpack {@code a < 0.1} discard.
+     */
+    @EventBusSubscriber(modid = MainRegistry.MOD_ID, value = Dist.CLIENT)
+    public static final class PostLevelBeamPass {
+
+        private PostLevelBeamPass() {
+        }
+
+        @SubscribeEvent
+        public static void onLevelUnload(LevelEvent.Unload event) {
+            if (event.getLevel().isClientSide()) {
+                QUEUED_SHADER_FLOODLIGHTS.clear();
+            }
+        }
+
+        @SubscribeEvent
+        public static void onRenderLevelStage(RenderLevelStageEvent event) {
+            if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+                return;
+            }
+            if (QUEUED_SHADER_FLOODLIGHTS.isEmpty()) {
+                return;
+            }
+
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                Level level = mc.level;
+                PoseStack poseStack = event.getPoseStack();
+                FloodlightBlockEntityRenderer renderer = activeRenderer;
+                if (level == null || poseStack == null || renderer == null) {
+                    return;
+                }
+
+                float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(false);
+                Vec3 camWorld = event.getCamera().getPosition();
+                RenderTarget mainTarget = mc.getMainRenderTarget();
+                int mainW = Math.max(1, mainTarget.width);
+                int mainH = Math.max(1, mainTarget.height);
+                boolean useCustomShader = (FloodlightBeamShaders.BEAM_SHADER != null);
+                float atmosphereFactor = computeAtmosphereFactor(level, camWorld, partialTick);
+
+                // Step 0 (PURE CPU, ZERO GL): Extract frustum planes & collect visible segments, halations, and housings
+                extractFrustumPlanes(event.getProjectionMatrix(), event.getModelViewMatrix());
+                visibleSegCount = 0;
+                visibleOutsideCount = 0;
+                visibleInsideCount = 0;
+                visibleHalCount = 0;
+                blitMinX = Float.POSITIVE_INFINITY;
+                blitMinY = Float.POSITIVE_INFINITY;
+                blitMaxX = Float.NEGATIVE_INFINITY;
+                blitMaxY = Float.NEGATIVE_INFINITY;
+                blitFullScreen = false;
+                int visibleHousingCount = 0;
+                int queuedCount = QUEUED_SHADER_FLOODLIGHTS.size();
+
+                for (int i = 0; i < queuedCount; i++) {
+                    QUEUED_HOUSING_VISIBLE[i] = false;
+                    FloodlightBlockEntity be = QUEUED_SHADER_FLOODLIGHTS.get(i);
+                    if (be == null || be.isRemoved() || be.getLevel() != level) {
+                        continue;
+                    }
+                    BlockPos bp = be.getBlockPos();
+                    // Sphere r=1.35 around block center strictly encloses both internal electric arc and max Lens Halation
+                    if (isSphereVisible(
+                            (float) (bp.getX() + 0.5 - camWorld.x),
+                            (float) (bp.getY() + 0.5 - camWorld.y),
+                            (float) (bp.getZ() + 0.5 - camWorld.z),
+                            1.35f)) {
+                        QUEUED_HOUSING_VISIBLE[i] = true;
+                        visibleHousingCount++;
+                        renderer.collectVisibleHalation(be, partialTick, camWorld, atmosphereFactor, useCustomShader);
+                    }
+                    if (useCustomShader) {
+                        renderer.collectVisibleAnalyticalSegments(be, partialTick, camWorld, mainW, mainH);
+                    }
+                }
+
+                // Skip ALL GL state, FBO binds, depth blits, and shader setups when every floodlight & beam is off-screen
+                if (useCustomShader && visibleSegCount == 0 && visibleHousingCount == 0) {
+                    return;
+                }
+
+                MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
+                float beamTime = (float) (((level.getGameTime() % 240000L) + partialTick) * 0.05);
+
+                mainTarget.bindWrite(false);
+
+                // Scissored exact-format-matched depth blit ONLY when >= 1 analytical volume segment is visible on screen
+                boolean depthCopied = false;
+                if (useCustomShader && visibleSegCount > 0) {
+                    int bx0, by0, bx1, by1;
+                    if (blitFullScreen) {
+                        bx0 = 0;
+                        by0 = 0;
+                        bx1 = mainW;
+                        by1 = mainH;
+                    } else {
+                        bx0 = Mth.clamp(Mth.floor(blitMinX) - 16, 0, mainW);
+                        by0 = Mth.clamp(Mth.floor(blitMinY) - 16, 0, mainH);
+                        bx1 = Mth.clamp(Mth.ceil(blitMaxX) + 16, 0, mainW);
+                        by1 = Mth.clamp(Mth.ceil(blitMaxY) + 16, 0, mainH);
+                    }
+                    if (bx1 > bx0 && by1 > by0) {
+                        depthCopied = FloodlightBeamShaders.copyMainDepthBuffer(mainTarget, bx0, by0, bx1, by1);
+                    }
+                }
+
+                int prevTex0 = RenderSystem.getShaderTexture(0);
+                int prevTex2 = RenderSystem.getShaderTexture(2);
+                RenderSystem.backupProjectionMatrix();
+                RenderSystem.setProjectionMatrix(event.getProjectionMatrix(), VertexSorting.DISTANCE_TO_ORIGIN);
+                Matrix4fStack modelViewStack = RenderSystem.getModelViewStack();
+                modelViewStack.pushMatrix();
+                modelViewStack.identity();
+                modelViewStack.mul(event.getModelViewMatrix());
+                RenderSystem.applyModelViewMatrix();
+                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+
+                try {
+                    // Pass 1: Batched electric arcs directly on MainRenderTarget (LEQUAL, culled behind drum)
+                    if (visibleHousingCount > 0) {
+                        boolean emittedAnyArc = false;
+                        for (int i = 0; i < queuedCount; i++) {
+                            if (!QUEUED_HOUSING_VISIBLE[i]) {
+                                continue;
+                            }
+                            FloodlightBlockEntity be = QUEUED_SHADER_FLOODLIGHTS.get(i);
+                            if (renderer.renderPostLevelArcOnly(be, partialTick, camWorld, poseStack, buffers, useCustomShader)) {
+                                emittedAnyArc = true;
+                            }
+                        }
+                        if (useCustomShader && emittedAnyArc) {
+                            buffers.endBatch(FloodlightBeamShaders.postArcType(true));
+                        }
+                    }
+
+                    // Pass 2: Direct single-pass analytical volumes on MainRenderTarget (hardware Early-Z outside / NO_DEPTH_TEST inside)
+                    if (useCustomShader && visibleSegCount > 0) {
+                        float camModX = (float) (camWorld.x - Math.floor(camWorld.x / 256.0) * 256.0);
+                        float camModY = (float) (camWorld.y - Math.floor(camWorld.y / 256.0) * 256.0);
+                        float camModZ = (float) (camWorld.z - Math.floor(camWorld.z / 256.0) * 256.0);
+                        int lutTexId = FloodlightBeamShaders.getNoiseLutTextureId();
+                        if (depthCopied) {
+                            RenderSystem.setShaderTexture(0, FloodlightBeamShaders.getDepthCopyTexId());
+                        }
+                        RenderSystem.setShaderTexture(2, lutTexId);
+                        FloodlightBeamShaders.setPostLevelFrameUniforms(
+                                1.0f, beamTime, atmosphereFactor,
+                                depthCopied, mainW, mainH,
+                                camModX, camModY, camModZ
+                        );
+
+                        ShaderInstance shader = FloodlightBeamShaders.BEAM_SHADER;
+                        if (depthCopied) {
+                            int depthId = FloodlightBeamShaders.getDepthCopyTexId();
+                            if (depthId != lastBoundDepthTexId) {
+                                lastBoundDepthTexId = depthId;
+                                cachedDepthTexBox = depthId;
+                            }
+                            shader.setSampler("Sampler0", cachedDepthTexBox);
+                        }
+                        if (lutTexId != lastBoundLutTexId) {
+                            lastBoundLutTexId = lutTexId;
+                            cachedLutTexBox = lutTexId;
+                        }
+                        shader.setSampler("Sampler2", cachedLutTexBox);
+                        if (shader.MODEL_VIEW_MATRIX != null) {
+                            shader.MODEL_VIEW_MATRIX.set(event.getModelViewMatrix());
+                        }
+                        if (shader.PROJECTION_MATRIX != null) {
+                            shader.PROJECTION_MATRIX.set(event.getProjectionMatrix());
+                        }
+                        if (shader.COLOR_MODULATOR != null) {
+                            shader.COLOR_MODULATOR.set(1.0f, 1.0f, 1.0f, 1.0f);
+                        }
+
+                        float savedFogStart = RenderSystem.getShaderFogStart();
+                        float savedFogEnd = RenderSystem.getShaderFogEnd();
+                        RenderSystem.setShaderFogStart(1.0e8f);
+                        RenderSystem.setShaderFogEnd(2.0e8f);
+                        RenderSystem.enableBlend();
+                        RenderSystem.blendFunc(GlStateManager.SourceFactor.ONE_MINUS_DST_COLOR, GlStateManager.DestFactor.ONE);
+                        RenderSystem.colorMask(true, true, true, true);
+                        RenderSystem.depthMask(false);
+                        RenderSystem.enableCull();
+                        shader.apply();
+                        try {
+                            // 2a. Camera-outside segments: outward CCW front faces + LEQUAL hardware Early-Z
+                            if (visibleOutsideCount > 0) {
+                                RenderSystem.enableDepthTest();
+                                RenderSystem.depthFunc(GL11.GL_LEQUAL);
+                                VertexBuffer outsideVbo = FloodlightBeamShaders.getOutsideUnitFrustumVbo();
+                                outsideVbo.bind();
+                                for (int s = 0; s < visibleSegCount; s++) {
+                                    if (!VIS_OUTSIDE[s]) {
+                                        continue;
+                                    }
+                                    uploadVisibleSegment(s);
+                                    outsideVbo.draw();
+                                }
+                            }
+                            // 2b. Camera-inside/near segments: reversed inward CCW back faces + NO_DEPTH_TEST (Sampler0 occludes)
+                            if (visibleInsideCount > 0) {
+                                if (depthCopied) {
+                                    RenderSystem.disableDepthTest();
+                                } else {
+                                    RenderSystem.enableDepthTest();
+                                    RenderSystem.depthFunc(GL11.GL_LEQUAL);
+                                }
+                                VertexBuffer insideVbo = FloodlightBeamShaders.getInsideUnitFrustumVbo();
+                                insideVbo.bind();
+                                for (int s = 0; s < visibleSegCount; s++) {
+                                    if (VIS_OUTSIDE[s]) {
+                                        continue;
+                                    }
+                                    uploadVisibleSegment(s);
+                                    insideVbo.draw();
+                                }
+                            }
+                        } finally {
+                            VertexBuffer.unbind();
+                            shader.clear();
+                            RenderSystem.enableDepthTest();
+                            RenderSystem.depthFunc(GL11.GL_LEQUAL);
+                            RenderSystem.depthMask(true);
+                            RenderSystem.disableBlend();
+                            RenderSystem.defaultBlendFunc();
+                            RenderSystem.setShaderFogStart(savedFogStart);
+                            RenderSystem.setShaderFogEnd(savedFogEnd);
+                        }
+                    } else if (!useCustomShader) {
+                        for (int i = 0; i < queuedCount; i++) {
+                            FloodlightBlockEntity be = QUEUED_SHADER_FLOODLIGHTS.get(i);
+                            if (be == null || be.isRemoved() || be.getLevel() != level) {
+                                continue;
+                            }
+                            renderer.renderPostLevelFallbackBeam(be, partialTick, camWorld, poseStack, buffers);
+                        }
+                    }
+
+                    // Pass 3: Batched single-quad analytical Lens Halation directly on MainRenderTarget (LEQUAL, front-facing only)
+                    if (visibleHalCount > 0) {
+                        emitCollectedHalations(poseStack, buffers, useCustomShader);
+                        if (useCustomShader) {
+                            FloodlightBeamShaders.setShaderMode(2.0f);
+                            buffers.endBatch(FloodlightBeamShaders.postHalationType());
+                        }
+                    }
+
+                    if (!useCustomShader) {
+                        buffers.endBatch(FloodlightBeamShaders.postArcType(false));
+                        buffers.endBatch(FloodlightBeamShaders.postConeType(false));
+                        buffers.endBatch(FloodlightBeamShaders.postDiscType(false));
+                    }
+                } finally {
+                    if (depthCopied) {
+                        RenderSystem.setShaderTexture(0, prevTex0);
+                    }
+                    if (useCustomShader) {
+                        RenderSystem.setShaderTexture(2, prevTex2);
+                        FloodlightBeamShaders.resetPostLevelUniforms();
+                    }
+                    modelViewStack.popMatrix();
+                    RenderSystem.applyModelViewMatrix();
+                    RenderSystem.restoreProjectionMatrix();
+                }
+            } finally {
+                QUEUED_SHADER_FLOODLIGHTS.clear();
+            }
+        }
+
+        /**
+         * Computes atmospheric volumetric scatter factor from night darkness, sky exposure, and weather:
+         * ~0.55 at bright sunny noon outdoors, ~1.05 at clear night or in caves, up to ~1.35 in rain/thunderstorms.
+         */
+        private static float computeAtmosphereFactor(Level level, Vec3 camWorld, float partialTick) {
+            float rain = Mth.clamp(level.getRainLevel(partialTick), 0.0f, 1.0f);
+            float thunder = Mth.clamp(level.getThunderLevel(partialTick), 0.0f, 1.0f);
+            float daylight = 0.0f;
+            if (level.dimensionType().hasSkyLight()) {
+                float sunCos = Mth.cos(level.getTimeOfDay(partialTick) * ((float) Math.PI * 2.0f));
+                float nightFactor = Mth.clamp(0.5f - sunCos * 0.65f, 0.0f, 1.0f);
+                SCRATCH_CAM_BLOCK_POS.set(Mth.floor(camWorld.x), Mth.floor(camWorld.y), Mth.floor(camWorld.z));
+                float skyAccess = level.getBrightness(LightLayer.SKY, SCRATCH_CAM_BLOCK_POS) / 15.0f;
+                daylight = (1.0f - nightFactor) * skyAccess * (1.0f - 0.45f * rain);
+            }
+            float baseAtmo = Mth.lerp(daylight, 1.05f, 0.55f);
+            return Mth.clamp(baseAtmo + 0.22f * rain + 0.10f * thunder, 0.55f, 1.35f);
+        }
     }
 }
