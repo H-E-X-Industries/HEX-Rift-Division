@@ -67,6 +67,11 @@ public class FluidContainerItem extends Item {
                     .result()
                     .ifPresent(data -> result.set(ModDataComponents.WELLHEAD_FLUID_DATA.get(), data));
         }
+        if (fluidTag.contains("Corrosivity") || fluidTag.contains("Temperature")) {
+            int corr = fluidTag.getInt("Corrosivity");
+            int temp = fluidTag.contains("Temperature") ? fluidTag.getInt("Temperature") : FluidInfoHelper.getTemperature(result);
+            com.trd.api.industiral.fluids.system.FluidPropertyHelper.setProperties(result, corr, temp);
+        }
         return result;
     }
 
@@ -85,6 +90,11 @@ public class FluidContainerItem extends Item {
                         .encodeStart(NbtOps.INSTANCE, wellheadData)
                         .result()
                         .ifPresent(encoded -> fluidTag.put("WellheadData", encoded));
+            }
+            if (fluid.has(DataComponents.CUSTOM_DATA)) {
+                CompoundTag props = fluid.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
+                if (props.contains("Corrosivity")) fluidTag.putInt("Corrosivity", props.getInt("Corrosivity"));
+                if (props.contains("Temperature")) fluidTag.putInt("Temperature", props.getInt("Temperature"));
             }
             tag.put(TAG_FLUID, fluidTag);
         }

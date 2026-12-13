@@ -1,0 +1,8 @@
+# Made in Blockbench 5.2.4
+newmtl m_b754b8da-5852-37a5-08e6-5d11e96e6faa
+map_Kd trd:block/3s_tank
+newmtl m_ac49ac5e-1d09-d1a2-d17c-1a154e03c8c3
+map_Kd trd:block/3s_frame
+newmtl m_d6bbee08-bcae-f346-a127-8a8857075f92
+map_Kd trd:block/3s_bochok
+newmtl none

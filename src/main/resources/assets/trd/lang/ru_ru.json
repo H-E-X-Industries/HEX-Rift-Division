@@ -1161,5 +1161,17 @@
     "tooltip.trd.lamp.broken": "Перегорела / Разбита",
     "tooltip.trd.lamp.hint": "ПКМ по пустому патрону для установки. Shift+ПКМ пустой рукой для выкручивания.",
     "message.trd.floodlight.reset": "§6[Прожектор] §fСброс углов: §eYaw %s° / Pitch 0°",
-    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведение: §eYaw %s° / Pitch %s°"
+    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведение: §eYaw %s° / Pitch %s°",
+    "block.trd.3separator": "Трёхфазный сепаратор нефти",
+    "fluid_type.trd.crude_oil": "Сырая нефть",
+    "fluid.trd.crude_oil": "Сырая нефть",
+    "item.trd.fluid_drop_crude_oil": "Сырая нефть",
+    "fluid_type.trd.methane": "Метан",
+    "fluid.trd.methane": "Метан",
+    "item.trd.fluid_drop_methane": "Метан",
+    "hud.trd.3separator.title": "Трёхфазный сепаратор нефти",
+    "hud.trd.3separator.wellhead": "Скважинная жидкость",
+    "hud.trd.3separator.crude_oil": "Сырая нефть",
+    "hud.trd.3separator.methane": "Метан",
+    "tooltip.trd.machine.3separator.desc": "|Трёхфазный сепаратор нефти| - мультиблочная установка (3x3x7), разделяющая |скважинную жидкость| (от 100 mB за цикл) на |воду| (20 mB), |метан| и |сырую нефть| в зависимости от газового фактора. Коррозийность сырой нефти на выходе определяется сернистостью сырья."
 }

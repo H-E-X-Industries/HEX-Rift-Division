@@ -47,6 +47,13 @@ public class FuelTankBlockItem extends MultiblockBlockItem {
                         if (data != null) {
                             res.set(ModDataComponents.WELLHEAD_FLUID_DATA.get(), data);
                         }
+                        if (fluid.contains("components", CompoundTag.TAG_COMPOUND)) {
+                            CompoundTag comps = fluid.getCompound("components");
+                            if (comps.contains("minecraft:custom_data", CompoundTag.TAG_COMPOUND)) {
+                                res.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(
+                                        comps.getCompound("minecraft:custom_data").copy()));
+                            }
+                        }
                         return res;
                     }
                 }
