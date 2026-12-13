@@ -1170,5 +1170,17 @@
     "tooltip.trd.tube.led": "Світлодіодна лампа Т8 (1 EU/тік)",
     "tooltip.trd.tube.hint": "ПКМ по лінійному світильнику для встановлення. ПКМ порожньою рукою для зняття.",
     "message.trd.floodlight.reset": "§6[Прожектор] §fСкидання кутів: §eYaw %s° / Pitch 0°",
-    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведення: §eYaw %s° / Pitch %s°"
+    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведення: §eYaw %s° / Pitch %s°",
+    "block.trd.3separator": "Трифазний сепаратор нафти",
+    "fluid_type.trd.crude_oil": "Сира нафта",
+    "fluid.trd.crude_oil": "Сира нафта",
+    "item.trd.fluid_drop_crude_oil": "Сира нафта",
+    "fluid_type.trd.methane": "Метан",
+    "fluid.trd.methane": "Метан",
+    "item.trd.fluid_drop_methane": "Метан",
+    "hud.trd.3separator.title": "Трифазний сепаратор нафти",
+    "hud.trd.3separator.wellhead": "Свердловинна рідина",
+    "hud.trd.3separator.crude_oil": "Сира нафта",
+    "hud.trd.3separator.methane": "Метан",
+    "tooltip.trd.machine.3separator.desc": "|Трифазний сепаратор нафти| - мультиблочна установка (3x3x7), що розділяє |свердловинну рідину| (від 100 mB за цикл) на |воду| (20 mB), |метан| і |сиру нафту| залежно від газового фактора. Корозійність сирої нафти на виході визначається сірчистістю сировини."
 }

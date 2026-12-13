@@ -1,0 +1,13 @@
+{
+  "loader": "neoforge:composite",
+  "textures": {
+    "particle": "trd:block/3s_tank"
+  },
+  "children": {
+    "main": {
+      "loader": "neoforge:obj",
+      "model": "trd:models/block/3separator.obj",
+      "flip_v": true
+    }
+  }
+}

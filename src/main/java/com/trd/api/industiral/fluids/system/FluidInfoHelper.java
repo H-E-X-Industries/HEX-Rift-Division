@@ -1,6 +1,7 @@
 package com.trd.api.industiral.fluids.system;
 
 import com.trd.api.capabilities.ModDataComponents;
+import com.trd.api.industiral.fluids.ModFluids;
 import com.trd.api.nature.ore.oil.OilFraction;
 import com.trd.api.nature.ore.oil.ReservoirType;
 import net.minecraft.ChatFormatting;
@@ -97,13 +98,82 @@ public class FluidInfoHelper {
         return comp.copy().withStyle(style -> style.withColor(color));
     }
 
-    /** Добавляет строки параметров скважинного флюида из DataComponentType в тултип. */
+    /** Добавляет строки параметров скважинной жидкости / сырой нефти из DataComponentType в тултип. */
     public static void appendWellheadFluidTooltip(FluidStack stack, List<Component> tooltip) {
         if (stack == null || stack.isEmpty()) return;
         ModDataComponents.WellheadFluidData data = stack.get(ModDataComponents.WELLHEAD_FLUID_DATA.get());
         if (data != null) {
-            appendWellheadDataTooltip(data, tooltip);
+            if (stack.getFluid() == ModFluids.CRUDE_OIL_SOURCE.get()) {
+                appendCrudeOilDataTooltip(data, getCorrosivity(stack), tooltip);
+            } else {
+                appendWellheadDataTooltip(data, tooltip);
+            }
+        } else if (stack.getFluid() == ModFluids.CRUDE_OIL_SOURCE.get()) {
+            int corr = getCorrosivity(stack);
+            if (corr > 0) {
+                tooltip.add(Component.literal("§7Коррозийность нефти: §c" + corr));
+            }
         }
+    }
+
+    public static void appendCrudeOilDataTooltip(ModDataComponents.WellheadFluidData data, int corrosivity, List<Component> tooltip) {
+        tooltip.add(Component.literal("§6=== [Характеристики сырой нефти] ==="));
+        tooltip.add(Component.literal("§7Коллектор: §f" + data.getReservoirTypeEnum().getDisplayNameRu()));
+        tooltip.add(Component.literal("§eУглеводородный спектр:"));
+        for (OilFraction f : OilFraction.values()) {
+            int pct = data.getFractionPercent(f);
+            MutableComponent line = Component.literal("  • ")
+                    .withStyle(style -> style.withColor(f.getColor()))
+                    .append(Component.literal(f.getDisplayNameRu() + ": ")
+                            .withStyle(style -> style.withColor(f.getColor())))
+                    .append(Component.literal(pct + "%")
+                            .withStyle(ChatFormatting.WHITE));
+            tooltip.add(line);
+        }
+        if (data.sulfur() > 0.0f) {
+            String corrSeverity = corrosivity >= 65 ? "§4Критическая"
+                    : (corrosivity >= 35 ? "§cВысокая" : "§eУмеренная");
+            tooltip.add(Component.literal(String.format(Locale.ROOT, "§7Сернистость: §cКислая (%.1f%% S)", data.sulfur() * 100.0f)));
+            tooltip.add(Component.literal(String.format(Locale.ROOT, "§7Коррозийность: %s (%d)", corrSeverity, corrosivity)));
+        } else {
+            tooltip.add(Component.literal("§7Сернистость: §aСладкая (0.0% S)"));
+            tooltip.add(Component.literal("§7Коррозийность: §aИнертная (" + corrosivity + ")"));
+        }
+    }
+
+    /** Проверяет, является ли жидкость нефтяной с геохимическими дата-компонентами (смешиваемой в баках). */
+    public static boolean isBlendableOilFluid(Fluid fluid) {
+        return fluid == ModFluids.WELLHEAD_FLUID_SOURCE.get() || fluid == ModFluids.CRUDE_OIL_SOURCE.get();
+    }
+
+    /**
+     * Смешивает два стека скважинной жидкости или сырой нефти с пересчётом
+     * WellheadFluidData и коррозийности (для сырой нефти).
+     */
+    public static FluidStack blendOilFluidStacks(FluidStack existing, FluidStack incoming, int addAmount) {
+        int existingAmount = existing.getAmount();
+        FluidStack updated = existing.copyWithAmount(existingAmount + addAmount);
+        var compType = ModDataComponents.WELLHEAD_FLUID_DATA.get();
+        ModDataComponents.WellheadFluidData blended = ModDataComponents.WellheadFluidData.blend(
+                existing.get(compType), existingAmount,
+                incoming.get(compType), addAmount
+        );
+        if (blended != null) {
+            updated.set(compType, blended);
+        }
+        if (existing.getFluid() == ModFluids.CRUDE_OIL_SOURCE.get()) {
+            int corr;
+            if (blended != null) {
+                corr = Math.round(blended.corrosivenessPercent());
+            } else {
+                int c1 = getCorrosivity(existing);
+                int c2 = getCorrosivity(incoming);
+                corr = (int) Math.round(((double) c1 * existingAmount + (double) c2 * addAmount) / (existingAmount + addAmount));
+            }
+            int temp = getTemperature(existing);
+            FluidPropertyHelper.setProperties(updated, corr, temp);
+        }
+        return updated;
     }
 
     public static void appendWellheadDataTooltip(ModDataComponents.WellheadFluidData data, List<Component> tooltip) {

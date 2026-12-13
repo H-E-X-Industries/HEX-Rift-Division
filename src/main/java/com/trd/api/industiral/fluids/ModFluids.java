@@ -209,6 +209,30 @@ public class ModFluids {
     private static final BaseFlowingFluid.Properties WELLHEAD_FLUID_PROPS = new BaseFlowingFluid.Properties(
             WELLHEAD_FLUID_TYPE, WELLHEAD_FLUID_SOURCE, WELLHEAD_FLUID_FLOWING);
 
+    public static final DeferredHolder<FluidType, ? extends FluidType> CRUDE_OIL_TYPE = FLUID_TYPES.register("crude_oil",
+            () -> new BaseFluidType(FluidType.Properties.create().density(870).viscosity(2400).temperature(300),
+                    WATER_STILL, WATER_FLOW,
+                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/crude_oil.png"),
+                    0x1f0e07, 20, 0));
+    public static final DeferredHolder<Fluid, ? extends FlowingFluid> CRUDE_OIL_SOURCE = FLUIDS.register("crude_oil",
+            () -> new BaseFlowingFluid.Source(ModFluids.CRUDE_OIL_PROPS));
+    public static final DeferredHolder<Fluid, ? extends FlowingFluid> CRUDE_OIL_FLOWING = FLUIDS.register("flowing_crude_oil",
+            () -> new BaseFlowingFluid.Flowing(ModFluids.CRUDE_OIL_PROPS));
+    private static final BaseFlowingFluid.Properties CRUDE_OIL_PROPS = new BaseFlowingFluid.Properties(
+            CRUDE_OIL_TYPE, CRUDE_OIL_SOURCE, CRUDE_OIL_FLOWING);
+
+    public static final DeferredHolder<FluidType, ? extends FluidType> METHANE_TYPE = FLUID_TYPES.register("methane",
+            () -> new BaseFluidType(FluidType.Properties.create().density(-700).viscosity(400).temperature(300),
+                    WATER_STILL, WATER_FLOW,
+                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/methane.png"),
+                    0xcdd1aa, 20, 0));
+    public static final DeferredHolder<Fluid, ? extends FlowingFluid> METHANE_SOURCE = FLUIDS.register("methane",
+            () -> new BaseFlowingFluid.Source(ModFluids.METHANE_PROPS));
+    public static final DeferredHolder<Fluid, ? extends FlowingFluid> METHANE_FLOWING = FLUIDS.register("flowing_methane",
+            () -> new BaseFlowingFluid.Flowing(ModFluids.METHANE_PROPS));
+    private static final BaseFlowingFluid.Properties METHANE_PROPS = new BaseFlowingFluid.Properties(
+            METHANE_TYPE, METHANE_SOURCE, METHANE_FLOWING);
+
 
 
     public static final DeferredHolder<Item, ? extends Item> FLUID_DROP_NONE = FLUID_DROP_ITEMS.register("fluid_drop_none", () -> new Item(new Item.Properties()));
@@ -242,6 +266,8 @@ public class ModFluids {
         registerDrop("sodium_hydroxide", SODIUM_HYDROXIDE_TYPE);
         registerDrop("low_pressure_steam", LOW_PRESSURE_STEAM_TYPE);
         registerDrop("wellhead_fluid", WELLHEAD_FLUID_TYPE);
+        registerDrop("crude_oil", CRUDE_OIL_TYPE);
+        registerDrop("methane", METHANE_TYPE);
     }
 
     private static void registerDrop(String name, DeferredHolder<FluidType, ? extends FluidType> fluidTypeObj) {
@@ -289,6 +315,8 @@ public class ModFluids {
         fluids.add(RED_SLUDGE_SOURCE.get());
         fluids.add(ALUMINATE_SOLUTION_SOURCE.get());
         fluids.add(WELLHEAD_FLUID_SOURCE.get());
+        fluids.add(CRUDE_OIL_SOURCE.get());
+        fluids.add(METHANE_SOURCE.get());
         return fluids;
     }
 }

@@ -143,21 +143,12 @@ public class FluidBarrelBlockEntity extends FluidNodeBlockEntity implements Menu
                     return 0;
                 }
                 if (!fluid.isEmpty()
-                        && fluid.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
-                        && resource.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                        && fluid.getFluid() == resource.getFluid()
+                        && FluidInfoHelper.isBlendableOilFluid(fluid.getFluid())
                         && !FluidStack.isSameFluidSameComponents(fluid, resource)) {
                     int filled = Math.min(capacity - fluid.getAmount(), resource.getAmount());
                     if (action.execute() && filled > 0) {
-                        FluidStack updated = fluid.copyWithAmount(fluid.getAmount() + filled);
-                        var compType = com.trd.api.capabilities.ModDataComponents.WELLHEAD_FLUID_DATA.get();
-                        com.trd.api.capabilities.ModDataComponents.WellheadFluidData blended =
-                                com.trd.api.capabilities.ModDataComponents.WellheadFluidData.blend(
-                                        fluid.get(compType), fluid.getAmount(),
-                                        resource.get(compType), filled
-                                );
-                        if (blended != null) {
-                            updated.set(compType, blended);
-                        }
+                        FluidStack updated = FluidInfoHelper.blendOilFluidStacks(fluid, resource, filled);
                         setFluid(updated);
                         onContentsChanged();
                     }
@@ -170,8 +161,8 @@ public class FluidBarrelBlockEntity extends FluidNodeBlockEntity implements Menu
                 if (resource.isEmpty() || fluid.isEmpty()) {
                     return FluidStack.EMPTY;
                 }
-                if (fluid.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
-                        && resource.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()
+                if (fluid.getFluid() == resource.getFluid()
+                        && FluidInfoHelper.isBlendableOilFluid(fluid.getFluid())
                         && !FluidStack.isSameFluidSameComponents(fluid, resource)) {
                     return drain(resource.getAmount(), action);
                 }
