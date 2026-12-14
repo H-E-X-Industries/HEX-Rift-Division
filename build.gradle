@@ -143,7 +143,16 @@ dependencies {
     compileOnly "mezz.jei:jei-1.21.1-neoforge-api:19.21.0.247"
     localRuntime "mezz.jei:jei-1.21.1-neoforge:19.21.0.247"
 
-    // 6. Dev helper mods (runtime only): Xaero's Minimap & World Map, Jade (WAILA)
+    // 6. Pure-Java MP3 stream decoder for Portable Radio (bundled via Jar-in-Jar)
+    implementation "javazoom:jlayer:1.0.1"
+    additionalRuntimeClasspath "javazoom:jlayer:1.0.1"
+    jarJar("javazoom:jlayer:1.0.1") {
+        version {
+            strictly '[1.0.1, 2.0.0)'
+        }
+    }
+
+    // 7. Dev helper mods (runtime only): Xaero's Minimap & World Map, Jade (WAILA)
     runtimeOnly "maven.modrinth:xaeros-minimap:neoforge-1.21.1-26.5.0"
     runtimeOnly "maven.modrinth:xaeros-world-map:neoforge-1.21.1-1.46.0"
     runtimeOnly "maven.modrinth:jade:15.10.6+neoforge"

@@ -1170,5 +1170,19 @@
     "tooltip.trd.tube.led": "T8 Solid-State LED Tube (1 EU/t)",
     "tooltip.trd.tube.hint": "Right-click a linear tube fixture to install. Right-click empty-handed to remove.",
     "message.trd.floodlight.reset": "§6[Floodlight] §fReset angles: §eYaw %s° / Pitch 0°",
-    "message.trd.floodlight.aim": "§6[Floodlight] §fAiming: §eYaw %s° / Pitch %s°"
+    "message.trd.floodlight.aim": "§6[Floodlight] §fAiming: §eYaw %s° / Pitch %s°",
+    "block.trd.portable_radio": "Portable Radio",
+    "item.trd.portable_radio": "Portable Radio",
+    "gui.trd.portable_radio.url": "Stream URL",
+    "tooltip.trd.portable_radio.drain_active": "Consumption: 4 FE/s (Playing)",
+    "tooltip.trd.portable_radio.drain_idle": "Consumption: 0 FE/s (Stopped)",
+    "tooltip.trd.portable_radio.volume": "Volume: %s%% (Click to Mute)",
+    "tooltip.trd.portable_radio.muted": "Muted (Click to Unmute)",
+    "message.trd.portable_radio.volume": "Volume: %s%%",
+    "message.trd.portable_radio.station": "Station [%s/%s]: %s",
+    "message.trd.portable_radio.no_recent": "No recent stations",
+    "message.trd.portable_radio.playing": "Playing: %s",
+    "message.trd.portable_radio.stopped": "Stopped",
+    "message.trd.portable_radio.no_url": "No stream URL set",
+    "message.trd.portable_radio.no_power": "No power"
 }

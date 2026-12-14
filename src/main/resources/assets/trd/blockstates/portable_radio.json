@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "trd:block/portable_radio"
+    },
+    "facing=east": {
+      "model": "trd:block/portable_radio",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "trd:block/portable_radio",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "trd:block/portable_radio",
+      "y": 270
+    }
+  }
+}

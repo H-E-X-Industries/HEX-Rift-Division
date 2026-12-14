@@ -1170,5 +1170,19 @@
     "tooltip.trd.tube.led": "Світлодіодна лампа Т8 (1 EU/тік)",
     "tooltip.trd.tube.hint": "ПКМ по лінійному світильнику для встановлення. ПКМ порожньою рукою для зняття.",
     "message.trd.floodlight.reset": "§6[Прожектор] §fСкидання кутів: §eYaw %s° / Pitch 0°",
-    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведення: §eYaw %s° / Pitch %s°"
+    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведення: §eYaw %s° / Pitch %s°",
+    "block.trd.portable_radio": "Портативне радіо",
+    "item.trd.portable_radio": "Портативне радіо",
+    "gui.trd.portable_radio.url": "URL потоку",
+    "tooltip.trd.portable_radio.drain_active": "Споживання: 4 FE/с (Відтворення)",
+    "tooltip.trd.portable_radio.drain_idle": "Споживання: 0 FE/с (Зупинено)",
+    "tooltip.trd.portable_radio.volume": "Гучність: %s%% (Натисніть для вимкнення звуку)",
+    "tooltip.trd.portable_radio.muted": "Звук вимкнено (Натисніть для увімкнення)",
+    "message.trd.portable_radio.volume": "Гучність: %s%%",
+    "message.trd.portable_radio.station": "Станція [%s/%s]: %s",
+    "message.trd.portable_radio.no_recent": "Немає останніх станцій",
+    "message.trd.portable_radio.playing": "Відтворення: %s",
+    "message.trd.portable_radio.stopped": "Зупинено",
+    "message.trd.portable_radio.no_url": "URL потоку не задано",
+    "message.trd.portable_radio.no_power": "Немає живлення"
 }

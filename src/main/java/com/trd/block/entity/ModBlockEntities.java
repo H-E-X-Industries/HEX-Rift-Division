@@ -332,6 +332,12 @@ public class ModBlockEntities {
                     ModBlocks.DOUBLE_TUBE_FIXTURE.get()
             ).build(null));
 
+    public static final java.util.function.Supplier<BlockEntityType<com.trd.block.entity.industrial.radio.PortableRadioBlockEntity>> PORTABLE_RADIO_BE =
+            BLOCK_ENTITIES.register("portable_radio_be", () -> BlockEntityType.Builder.of(
+                    com.trd.block.entity.industrial.radio.PortableRadioBlockEntity::new,
+                    ModBlocks.PORTABLE_RADIO.get()
+            ).build(null));
+
     public static void register(IEventBus eventBus) {
         BLOCK_ENTITIES.register(eventBus);
     }

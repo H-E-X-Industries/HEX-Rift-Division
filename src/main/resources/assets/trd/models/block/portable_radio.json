@@ -1,0 +1,11 @@
+{
+  "loader": "neoforge:obj",
+  "model": "trd:models/block/portable_radio.obj",
+  "flip_v": true,
+  "automatic_culling": false,
+  "emissive_ambient": false,
+  "render_type": "minecraft:solid",
+  "textures": {
+    "particle": "trd:block/portable_radio"
+  }
+}

@@ -1161,5 +1161,19 @@
     "tooltip.trd.lamp.broken": "Перегорела / Разбита",
     "tooltip.trd.lamp.hint": "ПКМ по пустому патрону для установки. Shift+ПКМ пустой рукой для выкручивания.",
     "message.trd.floodlight.reset": "§6[Прожектор] §fСброс углов: §eYaw %s° / Pitch 0°",
-    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведение: §eYaw %s° / Pitch %s°"
+    "message.trd.floodlight.aim": "§6[Прожектор] §fНаведение: §eYaw %s° / Pitch %s°",
+    "block.trd.portable_radio": "Портативное радио",
+    "item.trd.portable_radio": "Портативное радио",
+    "gui.trd.portable_radio.url": "URL потока",
+    "tooltip.trd.portable_radio.drain_active": "Потребление: 4 FE/с (Воспроизведение)",
+    "tooltip.trd.portable_radio.drain_idle": "Потребление: 0 FE/с (Остановлено)",
+    "tooltip.trd.portable_radio.volume": "Громкость: %s%% (Нажмите для отключения звука)",
+    "tooltip.trd.portable_radio.muted": "Звук отключён (Нажмите для включения)",
+    "message.trd.portable_radio.volume": "Громкость: %s%%",
+    "message.trd.portable_radio.station": "Станция [%s/%s]: %s",
+    "message.trd.portable_radio.no_recent": "Нет недавних станций",
+    "message.trd.portable_radio.playing": "Воспроизведение: %s",
+    "message.trd.portable_radio.stopped": "Остановлено",
+    "message.trd.portable_radio.no_url": "URL потока не задан",
+    "message.trd.portable_radio.no_power": "Нет питания"
 }

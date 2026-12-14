@@ -1061,6 +1061,11 @@ public class ModBlocks {
                     () -> new ElectricThermometerBlock(
                             BlockBehaviour.Properties.of().strength(0.4f).sound(SoundType.STONE).noOcclusion()));
 
+    public static final DeferredBlock<com.trd.block.basic.industrial.radio.PortableRadioBlock> PORTABLE_RADIO =
+            registerBlock("portable_radio",
+                    () -> new com.trd.block.basic.industrial.radio.PortableRadioBlock(
+                            BlockBehaviour.Properties.of().strength(1.5f).sound(SoundType.METAL).noOcclusion()));
+
     public static void register(net.neoforged.bus.api.IEventBus eventBus) {
         BLOCKS.register(eventBus);
 
