@@ -26,6 +26,7 @@ public record PortableRadioSyncPacket(
         float volume,
         int energy,
         int activeRecentIndex,
+        int lowPowerLevel,
         List<String> recentUrls
 ) implements CustomPacketPayload {
 
@@ -43,12 +44,13 @@ public record PortableRadioSyncPacket(
                     float volume = buf.readFloat();
                     int energy = buf.readVarInt();
                     int activeRecentIndex = buf.readVarInt();
+                    int lowPowerLevel = Math.max(0, Math.min(10, buf.readByte() & 0xFF));
                     int count = Math.min(PortableRadioBlockEntity.MAX_RECENT_URLS, Math.max(0, buf.readVarInt()));
                     List<String> recent = new ArrayList<>(count);
                     for (int i = 0; i < count; i++) {
                         recent.add(buf.readUtf(PortableRadioBlockEntity.MAX_URL_LENGTH));
                     }
-                    return new PortableRadioSyncPacket(pos, url, playing, muted, volume, energy, activeRecentIndex, recent);
+                    return new PortableRadioSyncPacket(pos, url, playing, muted, volume, energy, activeRecentIndex, lowPowerLevel, recent);
                 }
 
                 @Override
@@ -60,6 +62,7 @@ public record PortableRadioSyncPacket(
                     buf.writeFloat(pkt.volume);
                     buf.writeVarInt(pkt.energy);
                     buf.writeVarInt(pkt.activeRecentIndex);
+                    buf.writeByte(Math.max(0, Math.min(10, pkt.lowPowerLevel)));
                     int count = pkt.recentUrls != null ? Math.min(PortableRadioBlockEntity.MAX_RECENT_URLS, pkt.recentUrls.size()) : 0;
                     buf.writeVarInt(count);
                     for (int i = 0; i < count; i++) {
@@ -79,7 +82,7 @@ public record PortableRadioSyncPacket(
             Level level = ctx.player().level();
             if (level != null && level.isLoaded(pos)
                     && level.getBlockEntity(pos) instanceof PortableRadioBlockEntity radio) {
-                radio.applyClientSync(streamUrl, playing, muted, volume, energy, activeRecentIndex, recentUrls);
+                radio.applyClientSync(streamUrl, playing, muted, volume, energy, activeRecentIndex, lowPowerLevel, recentUrls);
             }
         });
     }

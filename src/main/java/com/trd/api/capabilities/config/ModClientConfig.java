@@ -32,6 +32,12 @@ public final class ModClientConfig {
      */
     public static final ModConfigSpec.IntValue HEAT_DEBUG_MAX_POINTS;
 
+    // Portable Radio client audio effects
+    public static final ModConfigSpec.BooleanValue RADIO_ENABLE_SPEAKER_FILTER;
+    public static final ModConfigSpec.DoubleValue RADIO_SPEAKER_FILTER_MIX;
+    public static final ModConfigSpec.BooleanValue RADIO_ENABLE_TUNING_STATIC;
+    public static final ModConfigSpec.BooleanValue RADIO_ENABLE_LOW_BATTERY_CRACKLE;
+
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         builder.push("climate");
@@ -51,6 +57,22 @@ public final class ModClientConfig {
                         "Допустимо: 200..20000.")
                 .defineInRange("heatDebugMaxPoints", 8000, 200, 20000);
         builder.pop();
+
+        builder.push("portable_radio");
+        RADIO_ENABLE_SPEAKER_FILTER = builder
+                .comment("Enable the compact portable speaker EQ/timbre filter on Portable Radio audio.")
+                .define("enableSpeakerFilter", true);
+        RADIO_SPEAKER_FILTER_MIX = builder
+                .comment("Wet/dry blend between clean audio (0.0) and full small-speaker timbre (1.0).")
+                .defineInRange("speakerFilterMix", 0.85, 0.0, 1.0);
+        RADIO_ENABLE_TUNING_STATIC = builder
+                .comment("Play a short (~0.3s) analog tuning static burst when pressing PLAY or switching stations.")
+                .define("enableTuningStatic", true);
+        RADIO_ENABLE_LOW_BATTERY_CRACKLE = builder
+                .comment("Add subtle radio static and crackling when Portable Radio power drops below 15%.")
+                .define("enableLowBatteryCrackle", true);
+        builder.pop();
+
         SPEC = builder.build();
     }
 
@@ -70,6 +92,28 @@ public final class ModClientConfig {
     /** Текущий лимит количества тепловых пятен. */
     public static int heatDebugMaxPoints() {
         return HEAT_DEBUG_MAX_POINTS.get();
+    }
+
+    /** Whether the Portable Radio compact speaker timbre filter is enabled (live-readable). */
+    public static boolean isRadioSpeakerFilterEnabled() {
+        return !SPEC.isLoaded() || RADIO_ENABLE_SPEAKER_FILTER.get();
+    }
+
+    /** Wet/dry mix for the Portable Radio speaker filter in [0.0 .. 1.0] (live-readable). */
+    public static float radioSpeakerFilterMix() {
+        if (!SPEC.isLoaded()) return 0.85f;
+        double v = RADIO_SPEAKER_FILTER_MIX.get();
+        return (float) Math.max(0.0, Math.min(1.0, v));
+    }
+
+    /** Whether the ~0.3s analog tuning static burst is enabled (live-readable). */
+    public static boolean isRadioTuningStaticEnabled() {
+        return !SPEC.isLoaded() || RADIO_ENABLE_TUNING_STATIC.get();
+    }
+
+    /** Whether low-battery (<15%) radio crackle/degradation is enabled (live-readable). */
+    public static boolean isRadioLowBatteryCrackleEnabled() {
+        return !SPEC.isLoaded() || RADIO_ENABLE_LOW_BATTERY_CRACKLE.get();
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.trd.client.audio;
 
+import com.trd.api.capabilities.config.ModClientConfig;
 import com.trd.block.entity.industrial.radio.PortableRadioBlockEntity;
 import com.trd.main.MainRegistry;
 import net.minecraft.client.Minecraft;
@@ -50,6 +51,20 @@ public final class PortableRadioAudioManager {
 
     private static final Set<BlockPos> TRACKED_RADIOS = ConcurrentHashMap.newKeySet();
     private static final Map<BlockPos, RadioSession> SESSIONS = new ConcurrentHashMap<>();
+    private static final Map<BlockPos, PlaybackWatch> PLAYBACK_WATCH = new ConcurrentHashMap<>();
+
+    // Shared client-thread scratch buffer for 300ms analog tuning static synthesis (zero per-trigger allocation)
+    private static final short[] TUNING_STATIC_SCRATCH = new short[PortableRadioDsp.TUNING_STATIC_SAMPLES];
+
+    private static final class PlaybackWatch {
+        boolean wasPlaying;
+        String lastUrl;
+
+        PlaybackWatch(boolean wasPlaying, String lastUrl) {
+            this.wasPlaying = wasPlaying;
+            this.lastUrl = lastUrl;
+        }
+    }
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(PortableRadioAudioManager::shutdownWorkersOnly, "TRD-Radio-Shutdown"));
@@ -65,6 +80,7 @@ public final class PortableRadioAudioManager {
     /** Called by PortableRadioBlockEntity when removed or unloaded on client. */
     public static void untrackRadio(BlockPos pos) {
         TRACKED_RADIOS.remove(pos);
+        PLAYBACK_WATCH.remove(pos);
         RadioSession session = SESSIONS.remove(pos);
         if (session != null) {
             session.stopWorker();
@@ -106,6 +122,7 @@ public final class PortableRadioAudioManager {
 
     public static void stopAll() {
         TRACKED_RADIOS.clear();
+        PLAYBACK_WATCH.clear();
         for (RadioSession s : SESSIONS.values()) {
             s.stopWorker();
             s.releaseOpenAL();
@@ -141,11 +158,13 @@ public final class PortableRadioAudioManager {
             BlockPos pos = it.next();
             if (!level.isLoaded(pos)) {
                 stopAndRemove(pos);
+                PLAYBACK_WATCH.remove(pos);
                 it.remove();
                 continue;
             }
             if (!(level.getBlockEntity(pos) instanceof PortableRadioBlockEntity radio)) {
                 stopAndRemove(pos);
+                PLAYBACK_WATCH.remove(pos);
                 it.remove();
                 continue;
             }
@@ -155,9 +174,23 @@ public final class PortableRadioAudioManager {
             double dz = (pos.getZ() + 0.5) - camPos.z;
             double distSq = dx * dx + dy * dy + dz * dz;
 
+            String currentUrl = radio.getStreamUrl();
             boolean shouldPlay = radio.isPlaying()
                     && radio.getEnergyStored() > 0
-                    && PortableRadioStreamDecoder.isValidHttpUrl(radio.getStreamUrl());
+                    && PortableRadioStreamDecoder.isValidHttpUrl(currentUrl);
+
+            // Detect real stopped->playing or station-switch transitions for analog tuning static
+            PlaybackWatch watch = PLAYBACK_WATCH.get(pos);
+            boolean triggerTuningStatic = false;
+            if (watch == null) {
+                PLAYBACK_WATCH.put(pos, new PlaybackWatch(shouldPlay, currentUrl));
+            } else {
+                if (shouldPlay && (!watch.wasPlaying || !currentUrl.equals(watch.lastUrl))) {
+                    triggerTuningStatic = true;
+                }
+                watch.wasPlaying = shouldPlay;
+                watch.lastUrl = currentUrl;
+            }
 
             RadioSession existing = SESSIONS.get(pos);
             if (!shouldPlay || distSq > DETACH_DISTANCE_SQ) {
@@ -169,15 +202,15 @@ public final class PortableRadioAudioManager {
 
             if (existing == null) {
                 if (distSq <= ATTACH_DISTANCE_SQ) {
-                    RadioSession created = new RadioSession(pos, radio.getStreamUrl());
+                    RadioSession created = new RadioSession(pos, currentUrl, triggerTuningStatic);
                     SESSIONS.put(pos, created);
                     created.startWorker();
                     existing = created;
                 }
-            } else if (!existing.url.equals(radio.getStreamUrl())) {
+            } else if (!existing.url.equals(currentUrl)) {
                 stopAndRemove(pos);
                 if (distSq <= ATTACH_DISTANCE_SQ) {
-                    RadioSession created = new RadioSession(pos, radio.getStreamUrl());
+                    RadioSession created = new RadioSession(pos, currentUrl, true);
                     SESSIONS.put(pos, created);
                     created.startWorker();
                     existing = created;
@@ -200,7 +233,7 @@ public final class PortableRadioAudioManager {
 
                 float effectiveRadioVol = radio.isMuted() ? 0.0f : radio.getVolume();
                 float finalGain = paused ? 0.0f : (effectiveRadioVol * masterVol * recordsVol * distGain);
-                existing.tickOpenAL(finalGain, paused || effectiveRadioVol <= 0.001f);
+                existing.tickOpenAL(finalGain, paused || effectiveRadioVol <= 0.001f, radio.getLowPowerLevel());
             }
         }
 
@@ -226,6 +259,7 @@ public final class PortableRadioAudioManager {
             BlockPos pos = it.next();
             if ((pos.getX() >> 4) == cx && (pos.getZ() >> 4) == cz) {
                 stopAndRemove(pos);
+                PLAYBACK_WATCH.remove(pos);
                 it.remove();
             }
         }
@@ -264,7 +298,8 @@ public final class PortableRadioAudioManager {
         private Thread worker;
         private int alSource = 0;
         private int[] alBuffers = null;
-        private int nextFreeBufferIdx = 0;
+        private final int[] freeBuffers = new int[AL_BUFFER_RING_SIZE];
+        private int freeBufferCount = 0;
         private boolean alInitialized = false;
         private long lastRestartAttemptMs = 0L;
 
@@ -274,13 +309,21 @@ public final class PortableRadioAudioManager {
         volatile float eqHigh = 0.0f;
         volatile String lastError = null;
 
-        // Lightweight 1st-order IIR crossover filter state (worker thread only)
+        // Lightweight 1st-order IIR crossover filter state (worker thread only, on clean music PCM)
         private float lpLowState = 0.0f;
         private float lpMidState = 0.0f;
 
-        RadioSession(BlockPos pos, String url) {
+        // Per-stream zero-allocation DSP processor + reusable native upload buffer (client thread only)
+        private final PortableRadioDsp dsp;
+        private ByteBuffer uploadScratch = null;
+        private boolean pendingTuningStatic;
+        private boolean staticOnlyPlaying = false;
+
+        RadioSession(BlockPos pos, String url, boolean triggerTuningStatic) {
             this.pos = pos.immutable();
             this.url = url;
+            this.dsp = new PortableRadioDsp(pos.hashCode() ^ (int) System.nanoTime());
+            this.pendingTuningStatic = triggerTuningStatic;
         }
 
         void startWorker() {
@@ -382,7 +425,7 @@ public final class PortableRadioAudioManager {
             return v < 0.0f ? 0.0f : Math.min(1.0f, v);
         }
 
-        void tickOpenAL(float gain, boolean mutedOrPaused) {
+        void tickOpenAL(float gain, boolean mutedOrPaused, int lowPowerLevel) {
             if (!ensureOpenAL()) {
                 decayEq();
                 return;
@@ -392,42 +435,60 @@ public final class PortableRadioAudioManager {
             AL10.alSource3f(alSource, AL10.AL_POSITION, pos.getX() + 0.5f, pos.getY() + 0.35f, pos.getZ() + 0.5f);
             AL10.alSourcef(alSource, AL10.AL_GAIN, Math.max(0.0f, gain));
 
-            // 1. Unqueue finished buffers and refill them from decoded PCM queue
+            // 0. Enqueue instant 300ms analog tuning static burst on PLAY / station switch
+            if (pendingTuningStatic) {
+                pendingTuningStatic = false;
+                if (ModClientConfig.isRadioTuningStaticEnabled() && !mutedOrPaused && freeBufferCount > 0) {
+                    int seed = (int) System.nanoTime() ^ pos.hashCode() ^ url.hashCode();
+                    PortableRadioDsp.synthesizeTuningStatic(
+                            TUNING_STATIC_SCRATCH,
+                            PortableRadioDsp.TUNING_STATIC_SAMPLE_RATE,
+                            seed
+                    );
+                    int bufId = freeBuffers[--freeBufferCount];
+                    uploadRawPcm(bufId, TUNING_STATIC_SCRATCH, PortableRadioDsp.TUNING_STATIC_SAMPLE_RATE);
+                    AL10.alSourcePlay(alSource);
+                    lastRestartAttemptMs = System.currentTimeMillis();
+                    dsp.armFadeIn(80);
+                    staticOnlyPlaying = true;
+                }
+            }
+
+            // 1. Always unqueue finished buffers back to free pool (prevents replaying finished static bursts)
             int processed = AL10.alGetSourcei(alSource, AL10.AL_BUFFERS_PROCESSED);
-            PcmChunk latestFed = null;
             while (processed > 0) {
-                PcmChunk next = queue.peek();
-                if (next == null) break;
                 int bufId = AL10.alSourceUnqueueBuffers(alSource);
-                queue.poll();
-                uploadAndQueue(bufId, next);
-                latestFed = next;
+                if (freeBufferCount < AL_BUFFER_RING_SIZE) {
+                    freeBuffers[freeBufferCount++] = bufId;
+                }
                 processed--;
             }
 
-            // 2. Fill any never-queued initial ring buffers
-            while (nextFreeBufferIdx < AL_BUFFER_RING_SIZE) {
+            // 2. Fill free buffers from decoded music PCM queue
+            PcmChunk latestFed = null;
+            while (freeBufferCount > 0) {
                 PcmChunk next = queue.poll();
                 if (next == null) break;
-                int bufId = alBuffers[nextFreeBufferIdx++];
-                uploadAndQueue(bufId, next);
+                int bufId = freeBuffers[--freeBufferCount];
+                uploadAndQueue(bufId, next, lowPowerLevel);
                 latestFed = next;
+                staticOnlyPlaying = false;
             }
 
-            // 3. Start or resume OpenAL source when buffered
+            // 3. Start or resume OpenAL source when music buffers are queued
             int state = AL10.alGetSourcei(alSource, AL10.AL_SOURCE_STATE);
             int queued = AL10.alGetSourcei(alSource, AL10.AL_BUFFERS_QUEUED);
-            if (state != AL10.AL_PLAYING && queued > 0 && !mutedOrPaused) {
+            if (state != AL10.AL_PLAYING && queued > 0 && !mutedOrPaused && !staticOnlyPlaying) {
                 // Wait for at least 2 chunks on cold start to avoid immediate underrun
-                if (nextFreeBufferIdx >= 2 || queued >= 2 || (System.currentTimeMillis() - lastRestartAttemptMs) > 350L) {
+                if (queued >= 2 || (System.currentTimeMillis() - lastRestartAttemptMs) > 350L) {
                     AL10.alSourcePlay(alSource);
                     lastRestartAttemptMs = System.currentTimeMillis();
                     state = AL10.AL_PLAYING;
                 }
             }
 
-            // 4. Update real-time 3-band EQ smoothing
-            if (mutedOrPaused || state != AL10.AL_PLAYING) {
+            // 4. Update real-time 3-band EQ smoothing (driven by clean music signal, never peaking on static)
+            if (mutedOrPaused || state != AL10.AL_PLAYING || staticOnlyPlaying) {
                 decayEq();
             } else if (latestFed != null) {
                 eqLow = smoothBand(eqLow, latestFed.low);
@@ -452,20 +513,35 @@ public final class PortableRadioAudioManager {
             eqHigh = eqHigh < 0.02f ? 0.0f : eqHigh * 0.75f;
         }
 
-        private void uploadAndQueue(int bufId, PcmChunk chunk) {
+        private void uploadAndQueue(int bufId, PcmChunk chunk, int lowPowerLevel) {
             short[] mono = chunk.mono;
-            ByteBuffer bb = MemoryUtil.memAlloc(mono.length * 2);
-            try {
-                for (short s : mono) {
-                    bb.put((byte) (s & 0xFF));
-                    bb.put((byte) ((s >>> 8) & 0xFF));
+            dsp.processInPlace(
+                    mono,
+                    chunk.sampleRate,
+                    ModClientConfig.isRadioSpeakerFilterEnabled(),
+                    ModClientConfig.radioSpeakerFilterMix(),
+                    ModClientConfig.isRadioLowBatteryCrackleEnabled(),
+                    lowPowerLevel
+            );
+            uploadRawPcm(bufId, mono, chunk.sampleRate);
+        }
+
+        private void uploadRawPcm(int bufId, short[] mono, int sampleRate) {
+            int bytesNeeded = mono.length * 2;
+            if (uploadScratch == null || uploadScratch.capacity() < bytesNeeded) {
+                if (uploadScratch != null) {
+                    MemoryUtil.memFree(uploadScratch);
                 }
-                bb.flip();
-                AL10.alBufferData(bufId, AL10.AL_FORMAT_MONO16, bb, chunk.sampleRate);
-                AL10.alSourceQueueBuffers(alSource, bufId);
-            } finally {
-                MemoryUtil.memFree(bb);
+                uploadScratch = MemoryUtil.memAlloc(Math.max(bytesNeeded, 16384));
             }
+            uploadScratch.clear();
+            for (short s : mono) {
+                uploadScratch.put((byte) (s & 0xFF));
+                uploadScratch.put((byte) ((s >>> 8) & 0xFF));
+            }
+            uploadScratch.flip();
+            AL10.alBufferData(bufId, AL10.AL_FORMAT_MONO16, uploadScratch, sampleRate);
+            AL10.alSourceQueueBuffers(alSource, bufId);
         }
 
         private boolean ensureOpenAL() {
@@ -474,7 +550,7 @@ public final class PortableRadioAudioManager {
                     alInitialized = false;
                     alSource = 0;
                     alBuffers = null;
-                    nextFreeBufferIdx = 0;
+                    freeBufferCount = 0;
                 } else {
                     return true;
                 }
@@ -495,7 +571,8 @@ public final class PortableRadioAudioManager {
             // regardless of Minecraft's global AL distance model, while OpenAL still applies full 3D stereo panning.
             AL10.alSourcef(alSource, AL10.AL_ROLLOFF_FACTOR, 0.0f);
             AL10.alSourcef(alSource, AL10.AL_GAIN, 0.0f);
-            nextFreeBufferIdx = 0;
+            System.arraycopy(alBuffers, 0, freeBuffers, 0, AL_BUFFER_RING_SIZE);
+            freeBufferCount = AL_BUFFER_RING_SIZE;
             alInitialized = true;
             return true;
         }
@@ -523,9 +600,13 @@ public final class PortableRadioAudioManager {
                 }
             } catch (Exception ignored) {
             } finally {
+                if (uploadScratch != null) {
+                    MemoryUtil.memFree(uploadScratch);
+                    uploadScratch = null;
+                }
                 alSource = 0;
                 alBuffers = null;
-                nextFreeBufferIdx = 0;
+                freeBufferCount = 0;
                 alInitialized = false;
             }
         }

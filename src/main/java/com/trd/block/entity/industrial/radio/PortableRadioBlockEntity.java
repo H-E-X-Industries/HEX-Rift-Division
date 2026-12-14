@@ -58,6 +58,7 @@ import java.util.Locale;
 public class PortableRadioBlockEntity extends BlockEntity implements MenuProvider {
 
     public static final int MAX_ENERGY = 4000;
+    public static final int LOW_BATTERY_THRESHOLD = (int) (MAX_ENERGY * 0.15f); // 600 FE (15%)
     public static final int BATTERY_PULL_PER_TICK = 200;
     public static final int TICKS_PER_FE = 5; // 20 ticks/sec / 5 = exact 4 FE/sec
     public static final int MAX_RECENT_URLS = 6;
@@ -76,6 +77,8 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     private float volume = DEFAULT_VOLUME;
     private int drainTickCounter = 0;
     private int activeRecentIndex = -1;
+    // Quantized low-battery crackle intensity (0 = healthy/charging, 1..10 = <15% down to ~0% with no battery charge left)
+    private int lowPowerLevel = 0;
     private final List<String> recentUrls = new ArrayList<>(MAX_RECENT_URLS);
 
     // Lightweight client-only primitive smoothing state for 3D knob rotation (zero allocations)
@@ -195,12 +198,42 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
             radio.drainTickCounter = 0;
         }
 
+        // 3. Quantized low-battery level (0..10): sync ONLY when quantized step changes (zero network spam)
+        int newLowPower = radio.computeLowPowerLevel();
+        if (newLowPower != radio.lowPowerLevel) {
+            radio.lowPowerLevel = newLowPower;
+            dirty = true;
+            stateChanged = true;
+        }
+
         if (dirty) {
             radio.setChanged();
         }
         if (stateChanged) {
             radio.syncToTrackingClients();
         }
+    }
+
+    private boolean hasBatteryChargeAvailable() {
+        ItemStack stack = batteryHandler.getStackInSlot(0);
+        if (stack.isEmpty()) return false;
+
+        IEnergyStorage feStorage = stack.getCapability(Capabilities.EnergyStorage.ITEM);
+        if (feStorage != null && feStorage.canExtract() && feStorage.extractEnergy(1, true) > 0) {
+            return true;
+        }
+
+        IEnergyProvider trdProvider = stack.getCapability(ModCapabilities.ENERGY_PROVIDER_ITEM);
+        return trdProvider != null && trdProvider.extractEnergy(1, true) > 0L;
+    }
+
+    private int computeLowPowerLevel() {
+        int stored = energyBuffer.getEnergyStored();
+        if (!playing || stored <= 0 || stored >= LOW_BATTERY_THRESHOLD || hasBatteryChargeAvailable()) {
+            return 0;
+        }
+        float intensity = 1.0f - (stored / (float) LOW_BATTERY_THRESHOLD);
+        return Mth.clamp((int) Math.ceil(intensity * 10.0f), 1, 10);
     }
 
     private boolean pullFromBattery() {
@@ -251,6 +284,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         } else {
             this.playing = false;
         }
+        this.lowPowerLevel = computeLowPowerLevel();
         setChanged();
         syncToTrackingClients();
     }
@@ -259,6 +293,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         if (level == null || level.isClientSide) return;
         this.playing = false;
         this.drainTickCounter = 0;
+        this.lowPowerLevel = 0;
         setChanged();
         syncToTrackingClients();
     }
@@ -323,6 +358,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         if (energyBuffer.getEnergyStored() <= 0) {
             this.playing = false;
             this.drainTickCounter = 0;
+            this.lowPowerLevel = 0;
             setChanged();
             syncToTrackingClients();
             return InWorldPlayResult.NO_POWER;
@@ -330,6 +366,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
 
         this.playing = true;
         this.drainTickCounter = 0;
+        this.lowPowerLevel = computeLowPowerLevel();
         setChanged();
         syncToTrackingClients();
         return InWorldPlayResult.STARTED;
@@ -377,6 +414,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
                 this.drainTickCounter = 0;
             }
         }
+        this.lowPowerLevel = computeLowPowerLevel();
         setChanged();
         syncToTrackingClients();
         return nextUrl;
@@ -418,13 +456,14 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     public int getEnergyStored() { return energyBuffer.getEnergyStored(); }
     public int getMaxEnergyStored() { return MAX_ENERGY; }
     public int getActiveRecentIndex() { return activeRecentIndex; }
+    public int getLowPowerLevel() { return lowPowerLevel; }
     public ItemStackHandler getBatteryHandler() { return batteryHandler; }
     public List<String> getRecentUrls() { return Collections.unmodifiableList(recentUrls); }
 
     public PortableRadioSyncPacket createSyncPacket() {
         return new PortableRadioSyncPacket(
                 worldPosition, streamUrl, playing, muted, volume,
-                energyBuffer.getEnergyStored(), activeRecentIndex, new ArrayList<>(recentUrls)
+                energyBuffer.getEnergyStored(), activeRecentIndex, lowPowerLevel, new ArrayList<>(recentUrls)
         );
     }
 
@@ -439,12 +478,13 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         PacketDistributor.sendToPlayer(player, createSyncPacket());
     }
 
-    public void applyClientSync(String url, boolean isPlaying, boolean isMuted, float vol, int energy, int recentIndex, List<String> recent) {
+    public void applyClientSync(String url, boolean isPlaying, boolean isMuted, float vol, int energy, int recentIndex, int lowPower, List<String> recent) {
         this.streamUrl = url != null ? url : "";
         this.playing = isPlaying;
         this.muted = isMuted;
         this.volume = Mth.clamp(vol, 0.0f, 1.0f);
         this.energyBuffer.setEnergy(energy);
+        this.lowPowerLevel = Mth.clamp(lowPower, 0, 10);
         this.recentUrls.clear();
         if (recent != null) {
             for (int i = 0; i < Math.min(MAX_RECENT_URLS, recent.size()); i++) {
@@ -513,6 +553,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         tag.putInt("DrainTicks", drainTickCounter);
         tag.putInt("Energy", energyBuffer.getEnergyStored());
         tag.putInt("ActiveRecentIndex", activeRecentIndex);
+        tag.putByte("LowPowerLevel", (byte) lowPowerLevel);
         tag.put("Battery", batteryHandler.serializeNBT(registries));
 
         ListTag recentTag = new ListTag();
@@ -546,6 +587,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         }
         int loadedIdx = tag.contains("ActiveRecentIndex") ? tag.getInt("ActiveRecentIndex") : -1;
         this.activeRecentIndex = sanitizeRecentIndex(loadedIdx);
+        this.lowPowerLevel = tag.contains("LowPowerLevel") ? Mth.clamp(tag.getByte("LowPowerLevel") & 0xFF, 0, 10) : 0;
     }
 
     @Override
