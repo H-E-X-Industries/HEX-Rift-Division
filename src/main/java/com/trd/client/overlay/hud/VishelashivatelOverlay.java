@@ -64,7 +64,7 @@ public class VishelashivatelOverlay {
         int y = screenH / 2 + 4;
 
         FluidStack tankFluid = be.getFluidTank().getFluid();
-        ItemStack input = be.getInventory().getStackInSlot(VishelashivatelBlockEntity.INPUT_SLOT);
+        ItemStack input = be.getActiveInputStack();
 
         // Сначала проверяем статический рецепт
         VishelashivatelRecipe recipe = VishelashivatelRecipes.findForInput(input);

@@ -13,11 +13,12 @@ import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.SlotItemHandler;
 
 public class VishelashivatelMenu extends AbstractContainerMenu {
-    public static final int INPUT_SLOT_INDEX = 0;      // вход (26,45)
-    public static final int FIRST_OUTPUT_INDEX = 1;    // выходы (99/117/135,45)
+    public static final int INPUT_SLOT_INDEX = 0;      // вход: 3 ячейки одного слота BE (54/72/90, 7)
+    public static final int INPUT_SLOTS = 3;           // ячейки «большого» входного слота
+    public static final int FIRST_OUTPUT_INDEX = 1;    // выходы (54/72/90, 84)
     public static final int OUTPUT_COUNT = 3;
-    public static final int IDENTIFIER_INDEX = 4;      // жидкостный идентификатор (26,21)
-    public static final int MACHINE_SLOTS = 5;
+    public static final int IDENTIFIER_INDEX = 4;      // жидкостный идентификатор (115,84)
+    public static final int MACHINE_SLOTS = 7;         // 3 входа + 3 выхода + идентификатор
 
     private final VishelashivatelBlockEntity blockEntity;
     private final ContainerData data;
@@ -28,12 +29,14 @@ public class VishelashivatelMenu extends AbstractContainerMenu {
         this.data = data;
 
         // Жидкостный идентификатор
-        this.addSlot(new SlotItemHandler(be.getInventory(), IDENTIFIER_INDEX, 26, 21));
-        // Входной слот
-        this.addSlot(new SlotItemHandler(be.getInventory(), INPUT_SLOT_INDEX, 26, 45));
+        this.addSlot(new SlotItemHandler(be.getInventory(), IDENTIFIER_INDEX, 115, 84));
+        // Вход: три ячейки одного входного слота BE (пока логика станка не меняется)
+        for (int i = 0; i < INPUT_SLOTS; i++) {
+            this.addSlot(new SlotItemHandler(be.getInventory(), INPUT_SLOT_INDEX, 54 + i * 18, 7));
+        }
         // Выходные слоты — 3 в ряд
         for (int i = 0; i < OUTPUT_COUNT; i++) {
-            this.addSlot(new SlotItemHandler(be.getInventory(), FIRST_OUTPUT_INDEX + i, 98 + i * 18, 45) {
+            this.addSlot(new SlotItemHandler(be.getInventory(), FIRST_OUTPUT_INDEX + i, 54 + i * 18, 84) {
                 @Override
                 public boolean mayPlace(ItemStack stack) { return false; }
             });
@@ -42,12 +45,12 @@ public class VishelashivatelMenu extends AbstractContainerMenu {
         // Инвентарь игрока
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                this.addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 71 + row * 18));
+                this.addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 107 + row * 18));
             }
         }
         // Хотбар
         for (int col = 0; col < 9; col++) {
-            this.addSlot(new Slot(inv, col, 8 + col * 18, 129));
+            this.addSlot(new Slot(inv, col, 8 + col * 18, 165));
         }
 
         this.addDataSlots(data);

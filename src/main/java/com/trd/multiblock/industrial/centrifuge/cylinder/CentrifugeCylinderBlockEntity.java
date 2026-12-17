@@ -277,6 +277,10 @@ public class CentrifugeCylinderBlockEntity extends BlockEntity implements MenuPr
                     be.progress = 0;
                 }
                 changed = true;
+            } else if (be.progress > 0) {
+                // Без энергии прогресс не замирает, а сбрасывается
+                be.progress = 0;
+                changed = true;
             }
         } else {
             if (be.progress > 0) {

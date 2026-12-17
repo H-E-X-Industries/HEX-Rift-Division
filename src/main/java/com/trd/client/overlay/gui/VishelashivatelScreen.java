@@ -27,15 +27,20 @@ public class VishelashivatelScreen extends AbstractContainerScreen<Vishelashivat
     private static final ResourceLocation TEXTURE =
             ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "textures/gui/machine/ore_leacher_gui.png");
 
-    // Зона рендера жидкости
-    private static final int FLUID_X = 54, FLUID_Y = 11, FLUID_W = 50, FLUID_H = 26;
-    // Прогрессбар
-    private static final int PROGRESS_X = 46, PROGRESS_Y = 49, PROGRESS_W = 48, PROGRESS_H = 8;
+    // Вертикальная шкала жидкости
+    private static final int FLUID_X = 115, FLUID_Y = 7, FLUID_W = 16, FLUID_H = 75;
+    // Главный прогрессбар: две полосы одного цикла (спрайты на текстуре в (205,9) и (205,22))
+    private static final int PROGRESS_1_X = 58, PROGRESS_1_Y = 27, PROGRESS_1_W = 44, PROGRESS_1_H = 12;
+    private static final int PROGRESS_2_X = 58, PROGRESS_2_Y = 67, PROGRESS_2_W = 44, PROGRESS_2_H = 14;
+    private static final int PROGRESS_U = 205, PROGRESS_1_V = 9, PROGRESS_2_V = 22;
+    private static final int PROGRESS_SRC_W = 8;
+    // Светодиод выбранного рецепта: спрайт на текстуре в (205,36)
+    private static final int LED_X = 45, LED_Y = 44, LED_U = 205, LED_V = 36, LED_SIZE = 6;
 
     public VishelashivatelScreen(VishelashivatelMenu menu, Inventory inv, Component title) {
         super(menu, inv, title);
         this.imageWidth = 176;
-        this.imageHeight = 153;
+        this.imageHeight = 189;
         this.inventoryLabelX = -9999;
         this.inventoryLabelY = -9999;
         this.titleLabelX = -9999;
@@ -48,15 +53,32 @@ public class VishelashivatelScreen extends AbstractContainerScreen<Vishelashivat
         int y = (this.height - this.imageHeight) / 2;
         gui.blit(TEXTURE, x, y, 0, 0, this.imageWidth, this.imageHeight);
 
-        // Прогрессбар: спрайт на текстуре в (177,25)
-        if (menu.getMaxProgress() > 0) {
-            int fillWidth = (int) ((menu.getProgress() / (float) menu.getMaxProgress()) * PROGRESS_W);
-            if (fillWidth > 0) {
-                gui.blit(TEXTURE, x + PROGRESS_X, y + PROGRESS_Y, 177, 25, fillWidth, PROGRESS_H);
-            }
+        renderProgressBars(gui, x, y);
+
+        if (menu.hasRecipe()) {
+            gui.blit(TEXTURE, x + LED_X, y + LED_Y, LED_U, LED_V, LED_SIZE, LED_SIZE);
         }
 
         renderFluidTank(gui, x + FLUID_X, y + FLUID_Y, FLUID_W, FLUID_H);
+    }
+
+    /** Один цикл прогресса, разделённый на две полосы: верхняя не гаснет, пока не заполнится нижняя. */
+    private void renderProgressBars(GuiGraphics gui, int x, int y) {
+        int maxProgress = menu.getMaxProgress();
+        if (maxProgress <= 0) return;
+
+        float progress = Math.min(1.0F, menu.getProgress() / (float) maxProgress);
+        int first = (int) (Math.min(1.0F, progress * 2.0F) * PROGRESS_1_W);
+        int second = (int) (Math.max(0.0F, Math.min(1.0F, (progress - 0.5F) * 2.0F)) * PROGRESS_2_W);
+
+        if (first > 0) {
+            gui.blit(TEXTURE, x + PROGRESS_1_X, y + PROGRESS_1_Y, first, PROGRESS_1_H,
+                    PROGRESS_U, PROGRESS_1_V, PROGRESS_SRC_W, PROGRESS_1_H, 256, 256);
+        }
+        if (second > 0) {
+            gui.blit(TEXTURE, x + PROGRESS_2_X, y + PROGRESS_2_Y, second, PROGRESS_2_H,
+                    PROGRESS_U, PROGRESS_2_V, PROGRESS_SRC_W, PROGRESS_2_H, 256, 256);
+        }
     }
 
     /** Рендер жидкости — стиль бочки/коксовой печи. */

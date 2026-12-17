@@ -50,13 +50,14 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
 
     public static final int TANK_CAPACITY = 48000; // mB
 
-    public static final int INPUT_SLOT = 0;        // входной слот
-    public static final int OUTPUT_SLOTS = 3;      // выходные слоты 1..3
-    public static final int FIRST_OUTPUT_SLOT = 1;
-    public static final int IDENTIFIER_SLOT = 4;   // слот жидкостного идентификатора
-    public static final int TOTAL_SLOTS = 5;
+    public static final int INPUT_SLOT = 0;        // первый входной слот
+    public static final int INPUT_SLOTS = 3;       // входные слоты 0..2 (расход слева направо)
+    public static final int OUTPUT_SLOTS = 3;      // выходные слоты 3..5
+    public static final int FIRST_OUTPUT_SLOT = 3;
+    public static final int IDENTIFIER_SLOT = 6;   // слот жидкостного идентификатора
+    public static final int TOTAL_SLOTS = 7;
 
-    /** Входной инвентарь: 0 — вход, 1..3 — выходы, 4 — идентификатор. */
+    /** Входной инвентарь: 0..2 — входы, 3..5 — выходы, 6 — идентификатор. */
     private final ItemStackHandler inventory = new ItemStackHandler(TOTAL_SLOTS) {
         @Override
         protected void onContentsChanged(int slot) {
@@ -216,7 +217,7 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
 
         @Override
         public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
-            if (slot != INPUT_SLOT) return stack;
+            if (slot < INPUT_SLOT || slot >= INPUT_SLOT + INPUT_SLOTS) return stack;
             return inventory.insertItem(slot, stack, simulate);
         }
 
@@ -316,6 +317,17 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
     public int getMaxProgress() { return maxProgress; }
     public VishelashivatelRecipe getCurrentRecipe() { return currentRecipe; }
 
+    /** Первый непустой входной слот слева направо (или нулевой, если все пусты). */
+    private int activeInputSlot() {
+        for (int i = INPUT_SLOT; i < INPUT_SLOT + INPUT_SLOTS; i++) {
+            if (!inventory.getStackInSlot(i).isEmpty()) return i;
+        }
+        return INPUT_SLOT;
+    }
+
+    /** Активный вход для рецепта — левый непустой слот. */
+    public ItemStack getActiveInputStack() { return inventory.getStackInSlot(activeInputSlot()); }
+
     public boolean isWorking() {
         if (currentRecipe == null) return false;
         long absSpeed = Math.abs(getSpeed());
@@ -345,7 +357,7 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
     }
 
     private boolean canFitOpOutputs(FractionLeachLogic.Op op) {
-        ItemStack input = inventory.getStackInSlot(INPUT_SLOT);
+        ItemStack input = getActiveInputStack();
         for (ItemStack result : FractionLeachLogic.computeOutputs(op, input)) {
             if (!canInsert(result)) return false;
         }
@@ -372,7 +384,7 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
         // Копируем тип жидкости с идентификатора (сразу при вставке в слот)
         if (be.updateStoredFluid()) changed = true;
 
-        ItemStack input = be.inventory.getStackInSlot(INPUT_SLOT);
+        ItemStack input = be.getActiveInputStack();
         FluidStack tankFluid = be.fluidTank.getFluid();
 
         // Динамическая переработка куска фракции приоритетнее статического рецепта
@@ -447,8 +459,8 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
         // Расход жидкости
         fluidTank.drain(recipe.getRequiredFluid().getAmount(), IFluidHandler.FluidAction.EXECUTE);
 
-        // Расход предметов
-        ItemStack input = inventory.getStackInSlot(INPUT_SLOT);
+        // Расход предметов из левого непустого входного слота
+        ItemStack input = inventory.getStackInSlot(activeInputSlot());
         if (!input.isEmpty()) input.shrink(recipe.getItemInput().getCount());
 
         // Выход
@@ -465,7 +477,7 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
         // Расход жидкости
         fluidTank.drain(op.fluidCost, IFluidHandler.FluidAction.EXECUTE);
 
-        ItemStack input = inventory.getStackInSlot(INPUT_SLOT);
+        ItemStack input = inventory.getStackInSlot(activeInputSlot());
         ItemStack single = input.copy();
         single.setCount(1);
         List<ItemStack> outputs = FractionLeachLogic.computeOutputs(op, single);
