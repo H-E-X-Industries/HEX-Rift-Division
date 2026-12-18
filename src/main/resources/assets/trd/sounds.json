@@ -230,5 +230,28 @@
       "trd:grenade_explosion",
       "trd:grenade_explosion2"
     ]
+  },
+  "block.portable_radio.knob_click": {
+    "category": "block",
+    "subtitle": "subtitles.trd.portable_radio.knob_click",
+    "sounds": [
+      "trd:block/radio/knob_click_1",
+      "trd:block/radio/knob_click_2",
+      "trd:block/radio/knob_click_3"
+    ]
+  },
+  "block.portable_radio.button_play": {
+    "category": "block",
+    "subtitle": "subtitles.trd.portable_radio.button_play",
+    "sounds": [
+      "trd:block/radio/button_play"
+    ]
+  },
+  "block.portable_radio.button_stop": {
+    "category": "block",
+    "subtitle": "subtitles.trd.portable_radio.button_stop",
+    "sounds": [
+      "trd:block/radio/button_stop"
+    ]
   }
 }

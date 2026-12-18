@@ -1173,5 +1173,22 @@
     "hud.trd.3separator.wellhead": "Скважинная жидкость",
     "hud.trd.3separator.crude_oil": "Сырая нефть",
     "hud.trd.3separator.methane": "Метан",
-    "tooltip.trd.machine.3separator.desc": "|Трёхфазный сепаратор нефти| - мультиблочная установка (3x3x7), разделяющая |скважинную жидкость| (от 100 mB за цикл) на |воду| (20 mB), |метан| и |сырую нефть| в зависимости от газового фактора. Коррозийность сырой нефти на выходе определяется сернистостью сырья."
+    "tooltip.trd.machine.3separator.desc": "|Трёхфазный сепаратор нефти| - мультиблочная установка (3x3x7), разделяющая |скважинную жидкость| (от 100 mB за цикл) на |воду| (20 mB), |метан| и |сырую нефть| в зависимости от газового фактора. Коррозийность сырой нефти на выходе определяется сернистостью сырья.",
+    "block.trd.portable_radio": "Портативное радио",
+    "item.trd.portable_radio": "Портативное радио",
+    "gui.trd.portable_radio.url": "URL потока",
+    "tooltip.trd.portable_radio.drain_active": "Потребление: 4 FE/с (Воспроизведение)",
+    "tooltip.trd.portable_radio.drain_idle": "Потребление: 0 FE/с (Остановлено)",
+    "tooltip.trd.portable_radio.volume": "Громкость: %s%% (Нажмите для отключения звука)",
+    "tooltip.trd.portable_radio.muted": "Звук отключён (Нажмите для включения)",
+    "message.trd.portable_radio.volume": "Громкость: %s%%",
+    "message.trd.portable_radio.station": "Станция [%s/%s]: %s",
+    "message.trd.portable_radio.no_recent": "Нет недавних станций",
+    "message.trd.portable_radio.playing": "Воспроизведение: %s",
+    "message.trd.portable_radio.stopped": "Остановлено",
+    "message.trd.portable_radio.no_url": "URL потока не задан",
+    "message.trd.portable_radio.no_power": "Нет питания",
+    "subtitles.trd.portable_radio.knob_click": "Щелчок ручки радио",
+    "subtitles.trd.portable_radio.button_play": "Нажатие кнопки запуска радио",
+    "subtitles.trd.portable_radio.button_stop": "Нажатие кнопки остановки радио"
 }

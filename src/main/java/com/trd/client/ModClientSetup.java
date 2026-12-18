@@ -48,6 +48,7 @@ public class ModClientSetup {
         event.register(com.trd.menu.ModMenuTypes.TURRET_AMMO_MENU.get(), com.trd.client.overlay.gui.GUITurretAmmo::new);
         event.register(com.trd.menu.ModMenuTypes.TROMBONE_MENU.get(), com.trd.client.overlay.gui.GUITrombone::new);
         event.register(com.trd.menu.ModMenuTypes.REDSTONE_RADIO_MENU.get(), com.trd.client.overlay.gui.GUIRedstoneRadio::new);
+        event.register(com.trd.menu.ModMenuTypes.PORTABLE_RADIO_MENU.get(), com.trd.client.overlay.gui.PortableRadioScreen::new);
     }
 
     @SubscribeEvent
@@ -76,6 +77,8 @@ public class ModClientSetup {
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_lit")));
         event.register(net.minecraft.client.resources.model.ModelResourceLocation.standalone(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "block/led_tube_diffuser_broken")));
+        event.register(com.trd.client.render.ber.PortableRadioBlockEntityRenderer.MRL_KNOB_VOL);
+        event.register(com.trd.client.render.ber.PortableRadioBlockEntityRenderer.MRL_KNOB_TUNE);
     }
 
     @SubscribeEvent
@@ -117,6 +120,8 @@ public class ModClientSetup {
                 com.trd.client.gltf.blockentity.drilling.PipeDrumRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.DRILL_PIPE_BE.get(),
                 com.trd.client.render.ber.DrillPipeRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.PORTABLE_RADIO_BE.get(),
+                com.trd.client.render.ber.PortableRadioBlockEntityRenderer::new);
 
         // Пять текстур пули сшиваются в один атлас вариантов. Звать надо до
         // первого выстрела, иначе первые пули просто не рисуются: модель

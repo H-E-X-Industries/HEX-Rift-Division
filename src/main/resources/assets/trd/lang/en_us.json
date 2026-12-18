@@ -1182,5 +1182,22 @@
     "hud.trd.3separator.wellhead": "Wellhead Fluid",
     "hud.trd.3separator.crude_oil": "Crude Oil",
     "hud.trd.3separator.methane": "Methane",
-    "tooltip.trd.machine.3separator.desc": "|Three-Phase Oil Separator| - a 3x3x7 multiblock unit that separates |Wellhead Fluid| (100 mB per cycle) into |Water| (20 mB), |Methane|, and |Crude Oil| based on the gas ratio. Output crude oil corrosivity is determined by sulfur content."
+    "tooltip.trd.machine.3separator.desc": "|Three-Phase Oil Separator| - a 3x3x7 multiblock unit that separates |Wellhead Fluid| (100 mB per cycle) into |Water| (20 mB), |Methane|, and |Crude Oil| based on the gas ratio. Output crude oil corrosivity is determined by sulfur content.",
+    "block.trd.portable_radio": "Portable Radio",
+    "item.trd.portable_radio": "Portable Radio",
+    "gui.trd.portable_radio.url": "Stream URL",
+    "tooltip.trd.portable_radio.drain_active": "Consumption: 4 FE/s (Playing)",
+    "tooltip.trd.portable_radio.drain_idle": "Consumption: 0 FE/s (Stopped)",
+    "tooltip.trd.portable_radio.volume": "Volume: %s%% (Click to Mute)",
+    "tooltip.trd.portable_radio.muted": "Muted (Click to Unmute)",
+    "message.trd.portable_radio.volume": "Volume: %s%%",
+    "message.trd.portable_radio.station": "Station [%s/%s]: %s",
+    "message.trd.portable_radio.no_recent": "No recent stations",
+    "message.trd.portable_radio.playing": "Playing: %s",
+    "message.trd.portable_radio.stopped": "Stopped",
+    "message.trd.portable_radio.no_url": "No stream URL set",
+    "message.trd.portable_radio.no_power": "No power",
+    "subtitles.trd.portable_radio.knob_click": "Radio dial clicks",
+    "subtitles.trd.portable_radio.button_play": "Radio play button clicks",
+    "subtitles.trd.portable_radio.button_stop": "Radio stop button clicks"
 }

@@ -206,5 +206,19 @@ public class ModNetworking {
             com.trd.network.packet.industrial.redstone.RedstoneRadioChannelPacket.STREAM_CODEC,
             com.trd.network.packet.industrial.redstone.RedstoneRadioChannelPacket::handle
         );
+
+        // === PORTABLE RADIO ===
+
+        registrar.playToServer(
+            com.trd.network.packet.industrial.radio.PortableRadioActionPacket.TYPE,
+            com.trd.network.packet.industrial.radio.PortableRadioActionPacket.STREAM_CODEC,
+            com.trd.network.packet.industrial.radio.PortableRadioActionPacket::handle
+        );
+
+        registrar.playToClient(
+            com.trd.network.packet.industrial.radio.PortableRadioSyncPacket.TYPE,
+            com.trd.network.packet.industrial.radio.PortableRadioSyncPacket.STREAM_CODEC,
+            com.trd.network.packet.industrial.radio.PortableRadioSyncPacket::handle
+        );
     }
 }

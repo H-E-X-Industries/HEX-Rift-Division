@@ -333,6 +333,7 @@ public class ModCreativeTabs {
 
                         output.accept(ModBlocks.REDSTONE_RADIO_TRANSMITTER.get());
                         output.accept(ModBlocks.REDSTONE_RADIO_RECEIVER.get());
+                        output.accept(ModBlocks.PORTABLE_RADIO.get());
 
                         //НЕФТЕПЕРЕРАБОТКА--------------------------------------------------------------------------------------------------------------------------
                         output.accept(ModBlocks.MUD_CROSS.get());
