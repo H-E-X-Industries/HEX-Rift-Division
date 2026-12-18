@@ -14,6 +14,7 @@ import com.trd.block.basic.industrial.lighting.LampLightBlock;
 import com.trd.block.basic.industrial.lighting.LedLampBlock;
 import com.trd.block.basic.industrial.lighting.TungstenLampBlock;
 import com.trd.block.entity.ModBlockEntities;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -31,7 +32,6 @@ import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -43,8 +43,6 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
 
     // Fluorescent starter finishes 3 crisp flashes in 15 ticks (0.75 s) and latches solid ON at tick 16 (0.80 s)
     private static final int CFL_STEADY_TICK = 16;
-    // Staggered 40-tick (2.0 s) revalidation cadence: hash-distributed across ticks so 20+ lamps never spike
-    private static final int LIGHT_VALIDATE_INTERVAL = 40;
 
     private long energyStored = 0L;
     private long lastReceivedTick = -1L;
@@ -56,11 +54,12 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     private int cooldownTicks = 0;
     private int unpoweredTicks = 0;
 
-    // Tracks placed LampLightBlock positions -> last claimed level for zero-churn diff-only updates
-    private final Map<BlockPos, Integer> activeLightNodes = new HashMap<>(64);
-    private final Map<BlockPos, Integer> desiredLightBuffer = new HashMap<>(96);
-    private final LampOpticsHelper.RayScratch rayScratch = new LampOpticsHelper.RayScratch();
+    // Tracks placed LampLightBlock positions -> last claimed level for NBT persistence & diff-only updates
+    private final Map<BlockPos, Integer> activeLightNodes = new HashMap<>(96);
+    private final Long2ByteOpenHashMap desiredLightBuffer = new Long2ByteOpenHashMap(128);
     private boolean lightNodesDirty = true;
+    private boolean lightNodesComputed = false;
+    private boolean steadyExtendedActive = false;
 
     @Nullable
     private AABB cachedRenderBounds = null;
@@ -108,10 +107,18 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
 
     public void markLightNodesDirty() {
         this.lightNodesDirty = true;
+        if (level instanceof ServerLevel serverLevel && this.steadyExtendedActive) {
+            LampLightManager.get(serverLevel).markLampDirty(worldPosition);
+        }
     }
 
     public boolean ownsLightNode(BlockPos lightPos) {
         return activeLightNodes.containsKey(lightPos);
+    }
+
+    public int getLightNodeLevel(BlockPos lightPos) {
+        Integer lvl = activeLightNodes.get(lightPos);
+        return lvl != null && lvl > 0 ? lvl : 0;
     }
 
     // ==================== BASE PORT CONNECTION ====================
@@ -322,15 +329,19 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             setChanged();
         }
 
-        // Manage extended physics-traced air-light nodes (event-driven + staggered 40-tick validation)
+        // Strictly event-driven extended lighting via LampLightManager (ZERO per-tick idle polling!)
         if (shouldProjectExtendedLight && updatedState.getValue(ElectricLampBlock.LIT) && !isBrokenState) {
-            boolean staggeredValidate = Math.floorMod(level.getGameTime() + Math.abs((long) pos.hashCode()), LIGHT_VALIDATE_INTERVAL) == 0L;
-            if (this.lightNodesDirty || this.activeLightNodes.isEmpty() || staggeredValidate) {
+            this.steadyExtendedActive = true;
+            if (this.lightNodesDirty || !this.lightNodesComputed) {
                 this.lightNodesDirty = false;
-                updateExtendedLightNodes(level, pos, updatedState, lampBlock);
+                this.lightNodesComputed = true;
+                LampLightManager.get(level).markLampDirty(pos);
             }
-        } else if (!this.activeLightNodes.isEmpty()) {
-            cleanupLightNodes(level);
+        } else {
+            this.steadyExtendedActive = false;
+            if (!this.activeLightNodes.isEmpty() || this.lightNodesComputed) {
+                cleanupLightNodes(level);
+            }
         }
     }
 
@@ -352,7 +363,28 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         return state;
     }
 
-    // ==================== EXTENDED ROOM ILLUMINATION (SHARED 3D GEOMETRIC OPTICS) ====================
+    // ==================== EXTENDED ROOM ILLUMINATION (EVENT-DRIVEN FLAT-GRID SOLVER) ====================
+
+    /**
+     * Invoked by {@link LampLightManager} under its bounded per-tick recalculation budget when
+     * this lamp turns on or when a block changes inside its bounding volume.
+     */
+    public void recalculateLightNodesFromManager(ServerLevel level) {
+        BlockState state = getBlockState();
+        if (!(state.getBlock() instanceof ElectricLampBlock lampBlock)) {
+            cleanupLightNodes(level);
+            return;
+        }
+        boolean isBrokenState = this.broken
+                || (state.hasProperty(ElectricLampBlock.BROKEN) && state.getValue(ElectricLampBlock.BROKEN));
+        if (!this.steadyExtendedActive || !state.getValue(ElectricLampBlock.LIT) || isBrokenState) {
+            cleanupLightNodes(level);
+            return;
+        }
+        this.lightNodesDirty = false;
+        this.lightNodesComputed = true;
+        updateExtendedLightNodes(level, worldPosition, state, lampBlock);
+    }
 
     private void updateExtendedLightNodes(ServerLevel level, BlockPos origin, BlockState state, ElectricLampBlock lampBlock) {
         int baseRadius = lampBlock.getExtendedLightRadius();
@@ -362,68 +394,50 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             return;
         }
 
-        // Bulb tier optical reach & luminous intensity: carbon < tungsten < fluorescent < led
-        float maxRange;
-        float tierEnergy;
+        // Bulb tier smooth circular coverage: carbon < tungsten < fluorescent < led
+        float coreRadius;
+        int maxNodeCoord;
+        int minReqLevel = 8;
         if (lampBlock instanceof CarbonLampBlock) {
-            maxRange = 3.8f;
-            tierEnergy = 0.92f;
+            coreRadius = 0.0f;
+            maxNodeCoord = 6;
         } else if (lampBlock instanceof TungstenLampBlock) {
-            maxRange = 5.8f;
-            tierEnergy = 0.96f;
+            coreRadius = 2.0f;
+            maxNodeCoord = 9;
         } else if (lampBlock instanceof FluorescentLampBlock) {
-            maxRange = 7.6f;
-            tierEnergy = 1.00f;
+            coreRadius = 4.0f;
+            maxNodeCoord = 10;
         } else if (lampBlock instanceof LedLampBlock) {
-            maxRange = 8.6f;
-            tierEnergy = 1.00f;
+            coreRadius = 6.0f;
+            maxNodeCoord = 11;
         } else {
-            maxRange = Math.min(12.0f, baseRadius + 0.8f);
-            tierEnergy = 1.00f;
+            coreRadius = Math.max(0.0f, Math.min(7.0f, baseRadius - 1.5f));
+            maxNodeCoord = Math.min(11, baseRadius + 4);
         }
-
-        float warmupRatio = (float) this.currentLightLevel / Math.max(1, lampBlock.getMaxLightLevel());
-        float initialEnergy = tierEnergy * Math.max(0.0f, Math.min(1.0f, warmupRatio));
 
         Direction facing = state.hasProperty(ElectricLampBlock.FACING)
                 ? state.getValue(ElectricLampBlock.FACING)
                 : Direction.UP;
 
-        Map<BlockPos, Integer> desired = this.desiredLightBuffer;
+        Long2ByteOpenHashMap desired = this.desiredLightBuffer;
         desired.clear();
+        desired.defaultReturnValue((byte) 0);
 
-        // Cast 24-ray Fibonacci wide-dome with shared Priority 1->2->3 optics + diagonal corner-seal
-        LampOpticsHelper.traceE27LampRays(
-                level, origin, facing, maxRange, maxNodeLevel, initialEnergy, desired, this.rayScratch
+        // Zero-allocation flat 3D byte[] opacity grid solver with exact 3D DDA & wall-aware BFS
+        int rGrid = LampOpticsHelper.solveCircularOmniLight(
+                level, origin, facing, coreRadius, maxNodeLevel, maxNodeCoord, minReqLevel, desired
         );
 
-        // Release stale nodes no longer illuminated (preserving ref-counted ownership by other lamps)
-        boolean changed = false;
-        Iterator<Map.Entry<BlockPos, Integer>> it = activeLightNodes.entrySet().iterator();
-        while (it.hasNext()) {
-            BlockPos oldPos = it.next().getKey();
-            if (!desired.containsKey(oldPos)) {
-                LampLightBlock.releaseLightNode(level, oldPos, origin, true);
-                it.remove();
-                changed = true;
-            }
-        }
-
-        // Strict diff-only updates: skip setBlock/claim completely when node level and block state are unchanged
-        for (Map.Entry<BlockPos, Integer> entry : desired.entrySet()) {
-            BlockPos targetPos = entry.getKey();
-            int nodeLevel = entry.getValue();
-            Integer prevLevel = activeLightNodes.get(targetPos);
-            if (prevLevel != null && prevLevel.intValue() == nodeLevel
-                    && level.isLoaded(targetPos)
-                    && level.getBlockState(targetPos).is(ModBlocks.LAMP_LIGHT.get())) {
-                continue;
-            }
-            if (LampLightBlock.claimLightNode(level, targetPos, origin, nodeLevel)) {
-                activeLightNodes.put(targetPos, nodeLevel);
-                changed = true;
-            }
-        }
+        int ox = origin.getX();
+        int oy = origin.getY();
+        int oz = origin.getZ();
+        boolean changed = LampLightManager.get(level).applyLampNodes(
+                origin,
+                ox - rGrid, oy - 6, oz - rGrid,
+                ox + rGrid, oy + 2, oz + rGrid,
+                desired,
+                activeLightNodes
+        );
         desired.clear();
 
         if (changed) {
@@ -432,17 +446,21 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     }
 
     /**
-     * Releases and removes all helper light nodes owned by this socket.
+     * Releases and removes all helper light nodes owned by this socket via {@link LampLightManager}.
      */
     public void cleanupLightNodes(ServerLevel level) {
+        LampLightManager manager = LampLightManager.get(level);
+        manager.unregisterLamp(worldPosition, true);
         if (!activeLightNodes.isEmpty()) {
             for (BlockPos nodePos : activeLightNodes.keySet()) {
-                LampLightBlock.releaseLightNode(level, nodePos, worldPosition, true);
+                manager.releaseLightNode(nodePos, worldPosition, true);
             }
             activeLightNodes.clear();
             setChanged();
         }
         this.lightNodesDirty = true;
+        this.lightNodesComputed = false;
+        this.steadyExtendedActive = false;
     }
 
     public void onScheduledTick(ServerLevel level, BlockPos pos, BlockState state) {
@@ -466,12 +484,21 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
             EnergyNetworkManager.get(serverLevel).refreshNode(worldPosition);
             BlockState state = getBlockState();
             if (state.getBlock() instanceof ElectricLampBlock lampBlock && !activeLightNodes.isEmpty()) {
-                int lvl = lampBlock.getExtendedLightLevel();
-                for (BlockPos nodePos : activeLightNodes.keySet()) {
-                    LampLightBlock.registerOwnerInMemory(serverLevel, nodePos, worldPosition, lvl);
-                }
+                int fallbackLvl = lampBlock.getExtendedLightLevel();
+                int r = 22;
+                int ox = worldPosition.getX();
+                int oy = worldPosition.getY();
+                int oz = worldPosition.getZ();
+                LampLightManager.get(serverLevel).registerLoadedNodes(
+                        worldPosition,
+                        ox - r, oy - 6, oz - r,
+                        ox + r, oy + 2, oz + r,
+                        activeLightNodes,
+                        fallbackLvl
+                );
             }
             this.lightNodesDirty = true;
+            this.lightNodesComputed = false;
         } else if (level != null && level.isClientSide()) {
             ClientLampRegistry.register(level, this);
         }
@@ -482,16 +509,14 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         super.setRemoved();
         if (level instanceof ServerLevel serverLevel) {
             serverLevel.invalidateCapabilities(worldPosition);
-            if (!activeLightNodes.isEmpty()) {
-                // Remove world helper blocks if our block was destroyed/replaced (never on chunk unload)
-                boolean blockGone = serverLevel.isLoaded(worldPosition)
-                        && !(serverLevel.getBlockState(worldPosition).getBlock() instanceof ElectricLampBlock);
-                if (blockGone) {
-                    cleanupLightNodes(serverLevel);
-                } else {
-                    for (BlockPos nodePos : activeLightNodes.keySet()) {
-                        LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
-                    }
+            boolean blockGone = serverLevel.isLoaded(worldPosition)
+                    && !(serverLevel.getBlockState(worldPosition).getBlock() instanceof ElectricLampBlock);
+            if (blockGone) {
+                cleanupLightNodes(serverLevel);
+            } else {
+                LampLightManager manager = LampLightManager.getIfPresent(serverLevel);
+                if (manager != null) {
+                    manager.unregisterLamp(worldPosition, false);
                 }
             }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
@@ -504,9 +529,9 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
     public void onChunkUnloaded() {
         super.onChunkUnloaded();
         if (level instanceof ServerLevel serverLevel) {
-            // Release in-memory owner entries without forcing neighbor chunk loads during unload
-            for (BlockPos nodePos : activeLightNodes.keySet()) {
-                LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
+            LampLightManager manager = LampLightManager.getIfPresent(serverLevel);
+            if (manager != null) {
+                manager.unregisterLamp(worldPosition, false);
             }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
         } else if (level != null && level.isClientSide()) {
@@ -528,8 +553,18 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
         tag.putInt("CooldownTicks", cooldownTicks);
         tag.putInt("UnpoweredTicks", unpoweredTicks);
 
-        long[] nodeLongs = activeLightNodes.keySet().stream().mapToLong(BlockPos::asLong).toArray();
+        int nodeCount = activeLightNodes.size();
+        long[] nodeLongs = new long[nodeCount];
+        byte[] nodeLevels = new byte[nodeCount];
+        int idx = 0;
+        for (Map.Entry<BlockPos, Integer> entry : activeLightNodes.entrySet()) {
+            nodeLongs[idx] = entry.getKey().asLong();
+            int lvl = entry.getValue() != null ? entry.getValue() : -1;
+            nodeLevels[idx] = (byte) Math.max(-1, Math.min(15, lvl));
+            idx++;
+        }
         tag.putLongArray("LightNodes", nodeLongs);
+        tag.putByteArray("LightNodeLevels", nodeLevels);
     }
 
     @Override
@@ -546,12 +581,15 @@ public class SocketBlockEntity extends BlockEntity implements IEnergyReceiver, I
 
         activeLightNodes.clear();
         if (tag.contains("LightNodes")) {
-            for (long posLong : tag.getLongArray("LightNodes")) {
-                // Unknown persisted level (-1) forces clean one-time verification on first optics update
-                activeLightNodes.put(BlockPos.of(posLong), -1);
+            long[] posLongs = tag.getLongArray("LightNodes");
+            byte[] lvlBytes = tag.contains("LightNodeLevels") ? tag.getByteArray("LightNodeLevels") : null;
+            for (int i = 0; i < posLongs.length; i++) {
+                int savedLvl = (lvlBytes != null && i < lvlBytes.length && lvlBytes[i] > 0) ? (lvlBytes[i] & 0xFF) : -1;
+                activeLightNodes.put(BlockPos.of(posLongs[i]), savedLvl);
             }
         }
         lightNodesDirty = true;
+        lightNodesComputed = false;
     }
 
     @Override

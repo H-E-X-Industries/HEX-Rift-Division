@@ -150,7 +150,8 @@ public class ModBlockTagProvider extends BlockTagsProvider {
             ModBlocks.MUD_CROSS.get(),
             ModBlocks.ROTARY_TABLE.get(),
             ModBlocks.PIPE_DRUM.get(),
-            ModBlocks.DRILL_PIPE.get()
+            ModBlocks.DRILL_PIPE.get(),
+            ModBlocks.THREE_PHASE_SEPARATOR.get()
     );
 
     public ModBlockTagProvider(PackOutput output, CompletableFuture<HolderLookup.Provider> lookupProvider,

@@ -97,6 +97,7 @@ public class ModClientSetup {
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.STANOK_BE.get(), com.trd.client.render.StanokRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.FUEL_TANK_SMALL_BE.get(), com.trd.client.render.ber.FuelTankSmallRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.BOILER_BE.get(), com.trd.client.render.ber.BoilerRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.THREE_PHASE_SEPARATOR_BE.get(), com.trd.client.render.ber.ThreePhaseSeparatorRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.STEAM_ENGINE_BE.get(), com.trd.client.render.ber.SteamEngineRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.MOTOR_ELECTRO_BE.get(), com.trd.client.render.ber.MotorElectroRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.WATER_PUMP_BE.get(), com.trd.client.render.ber.WaterPumpRenderer::new);
@@ -848,6 +849,20 @@ public class ModClientSetup {
 
             @Override
             public boolean skipVanillaRender(com.trd.multiblock.industrial.boiler.BoilerBlockEntity be) {
+                if (com.hex.hexrender.direct.HexIrisBridge.isShadowPassActive()) return false;
+                return true;
+            }
+        });
+
+        VisualizerRegistry.setVisualizer(ModBlockEntities.THREE_PHASE_SEPARATOR_BE.get(), new BlockEntityVisualizer<com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlockEntity>() {
+            @Override
+            public BlockEntityVisual<? super com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlockEntity> createVisual(VisualizationContext ctx, com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlockEntity be, float partialTick) {
+                com.trd.client.render.IrisShadowBridge.track(be);
+                return new com.trd.client.render.visual.ThreePhaseSeparatorVisual(ctx, be, partialTick);
+            }
+
+            @Override
+            public boolean skipVanillaRender(com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlockEntity be) {
                 if (com.hex.hexrender.direct.HexIrisBridge.isShadowPassActive()) return false;
                 return true;
             }

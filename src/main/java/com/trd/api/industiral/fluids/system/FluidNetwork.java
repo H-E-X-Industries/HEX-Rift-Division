@@ -18,6 +18,8 @@ public class FluidNetwork {
     private final Set<FluidNode> nodes = new HashSet<>();
     private final UUID id = UUID.randomUUID();
     private boolean hasCheckedMeltdown = false;
+    private int lastCheckedMaxTemp = Integer.MIN_VALUE;
+    private int lastCheckedMaxCorr = Integer.MIN_VALUE;
     
     // Кэширование типа жидкости для оптимизации (чтобы не перебирать все ноды каждый тик)
     private Set<net.minecraft.world.level.material.Fluid> cachedFluids = null;
@@ -216,9 +218,9 @@ public class FluidNetwork {
                         dest.fill(drained, IFluidHandler.FluidAction.EXECUTE);
                         remaining -= drained.getAmount();
 
-                        if (!hasCheckedMeltdown) {
-                            if (checkMeltdown(level, fluid)) return true;
-                            hasCheckedMeltdown = true;
+                        if (shouldCheckMeltdown(drained)) {
+                            if (checkMeltdown(level, drained)) return true;
+                            markMeltdownChecked(drained);
                             for (FluidNode node : nodes) {
                                 BlockPos nodePos = node.getPos();
                                 if (level.isLoaded(nodePos)) {
@@ -251,8 +253,7 @@ public class FluidNetwork {
         @Override
         public boolean equals(Object o) {
             if (!(o instanceof BalanceKey other)) return false;
-            net.minecraft.world.level.material.Fluid wellhead = com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get();
-            if (proto.getFluid() == wellhead && other.proto.getFluid() == wellhead) {
+            if (proto.getFluid() == other.proto.getFluid() && FluidInfoHelper.isBlendableOilFluid(proto.getFluid())) {
                 return true;
             }
             return FluidStack.isSameFluidSameComponents(proto, other.proto);
@@ -260,7 +261,7 @@ public class FluidNetwork {
 
         @Override
         public int hashCode() {
-            if (proto.getFluid() == com.trd.api.industiral.fluids.ModFluids.WELLHEAD_FLUID_SOURCE.get()) {
+            if (FluidInfoHelper.isBlendableOilFluid(proto.getFluid())) {
                 return Objects.hash(proto.getFluid());
             }
             return Objects.hash(
@@ -348,9 +349,9 @@ public class FluidNetwork {
                         if (!drained.isEmpty()) {
                             receiver.fill(drained, IFluidHandler.FluidAction.EXECUTE);
                             donorExcess -= drained.getAmount();
-                            if (!hasCheckedMeltdown) {
-                                if (checkMeltdown(level, drained.getFluid())) return;
-                                hasCheckedMeltdown = true;
+                            if (shouldCheckMeltdown(drained)) {
+                                if (checkMeltdown(level, drained)) return;
+                                markMeltdownChecked(drained);
                             }
                         }
                     }
@@ -359,12 +360,30 @@ public class FluidNetwork {
         }
     }
 
+    private boolean shouldCheckMeltdown(FluidStack stack) {
+        if (!hasCheckedMeltdown) return true;
+        int tempC = FluidInfoHelper.getTemperature(stack);
+        int corr = FluidInfoHelper.getCorrosivity(stack);
+        return tempC > lastCheckedMaxTemp || corr > lastCheckedMaxCorr;
+    }
+
+    private void markMeltdownChecked(FluidStack stack) {
+        hasCheckedMeltdown = true;
+        lastCheckedMaxTemp = Math.max(lastCheckedMaxTemp, FluidInfoHelper.getTemperature(stack));
+        lastCheckedMaxCorr = Math.max(lastCheckedMaxCorr, FluidInfoHelper.getCorrosivity(stack));
+    }
+
+    private void resetMeltdownCheck() {
+        hasCheckedMeltdown = false;
+        lastCheckedMaxTemp = Integer.MIN_VALUE;
+        lastCheckedMaxCorr = Integer.MIN_VALUE;
+    }
+
     // Balancing removed from here as it's fully replaced above.
-    private boolean checkMeltdown(ServerLevel level, net.minecraft.world.level.material.Fluid fluid) {
-        int tempC = getFluidTemperatureCelsius(fluid);
-        int corr = 0;
-        if (fluid.getFluidType() instanceof BaseFluidType base) corr = base.getCorrosivity();
-        else if (fluid == net.minecraft.world.level.material.Fluids.LAVA || fluid == net.minecraft.world.level.material.Fluids.FLOWING_LAVA) tempC = 1000;
+    private boolean checkMeltdown(ServerLevel level, FluidStack stack) {
+        net.minecraft.world.level.material.Fluid fluid = stack.getFluid();
+        int tempC = FluidInfoHelper.getTemperature(stack);
+        int corr = FluidInfoHelper.getCorrosivity(stack);
 
         List<BlockPos> toMelt = new ArrayList<>();
         for (FluidNode node : new ArrayList<>(nodes)) {
@@ -400,14 +419,14 @@ public class FluidNetwork {
         node.setNetwork(this);
         this.isFluidCached = false; // состав сети изменился - фильтр жидкостей пересчитать
         nodes.add(node);
-        this.hasCheckedMeltdown = false;
+        resetMeltdownCheck();
     }
 
     public void removeNode(FluidNode node) {
         nodes.remove(node);
         node.setNetwork(null);
         this.isFluidCached = false; // состав сети изменился - фильтр жидкостей пересчитать
-        this.hasCheckedMeltdown = false;
+        resetMeltdownCheck();
         if (!nodes.isEmpty()) rebuildNetwork();
         else manager.removeNetwork(this);
     }
@@ -465,7 +484,7 @@ public class FluidNetwork {
         this.isFluidCached = false; // слияние сетей - фильтр жидкостей пересчитать
         other.nodes.clear();
         manager.removeNetwork(other);
-        this.hasCheckedMeltdown = false;
+        resetMeltdownCheck();
     }
 
     public int getNodeCount() { return nodes.size(); }

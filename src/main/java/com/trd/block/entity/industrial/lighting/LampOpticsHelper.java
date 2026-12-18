@@ -8,6 +8,7 @@ import com.trd.block.basic.industrial.lighting.EmptySocketBlock;
 import com.trd.block.basic.industrial.lighting.LampLightBlock;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.main.MainRegistry;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -29,6 +30,7 @@ import net.minecraft.world.level.block.StainedGlassPaneBlock;
 import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
@@ -59,7 +61,7 @@ public final class LampOpticsHelper {
             TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "semi_reflective"));
 
     public static final float MIRROR_REFLECTIVITY = 0.92f;
-    public static final float SEMI_REFLECTIVE_REFLECTIVITY = 0.65f;
+    public static final float SEMI_REFLECTIVE_REFLECTIVITY = 0.62f;
     public static final float MIN_SPECULAR_REFLECTIVITY = 0.45f;
     public static final float REFRACTIVE_INDEX_AIR = 1.00f;
     public static final float REFRACTIVE_INDEX_WATER = 1.33f;
@@ -78,6 +80,42 @@ public final class LampOpticsHelper {
     // Precomputed unit ray direction tables indexed by Direction.ordinal() -> flat [x0,y0,z0, x1,y1,z1, ...] (0 runtime trig)
     private static final float[][] E27_RAY_TABLES = new float[6][E27_RAY_COUNT * 3];
     private static final float[][] T8_HEMI_TABLES = new float[6][T8_RAYS_PER_HALF * 3];
+
+    // Local 3D flat byte[] opacity grid cell codes (zero-allocation solver)
+    public static final byte CELL_AIR = 0;
+    public static final byte CELL_TRANSPARENT = 1;
+    public static final byte CELL_OPAQUE = 2;
+    public static final byte CELL_UNLOADED = 3;
+
+    // Pre-allocated thread-local scratch for zero-allocation smooth E27 & T8 lighting solver
+    private static final int CIRCULAR_MAX_RADIUS = 24;
+    private static final int CIRCULAR_MAX_SIZE = CIRCULAR_MAX_RADIUS * 2 + 1;
+    private static final int CIRCULAR_MAX_AREA = CIRCULAR_MAX_SIZE * CIRCULAR_MAX_SIZE;
+    private static final int CIRCULAR_MAX_HEIGHT = 7; // dy in [-5 .. +1]
+    private static final int CIRCULAR_MAX_VOXELS = CIRCULAR_MAX_AREA * CIRCULAR_MAX_HEIGHT;
+    private static final int CIRCULAR_MAX_NODES_PER_SLICE = 160;
+    private static final int HIGH_CEILING_MIN_DROP = 4;
+    private static final int HIGH_CEILING_SCAN_LIMIT = 8;
+
+    private static final ThreadLocal<CircularLightScratch> CIRCULAR_SCRATCH =
+            ThreadLocal.withInitial(CircularLightScratch::new);
+
+    private static final class CircularLightScratch {
+        // Flat 3D opacity grid indexed as [yIdx * area + gx * size + gz]
+        final byte[] grid3d = new byte[CIRCULAR_MAX_VOXELS];
+        // Active 2D slice working arrays
+        final boolean[] sliceOpaque = new boolean[CIRCULAR_MAX_AREA];
+        final boolean[] los = new boolean[CIRCULAR_MAX_AREA];
+        final byte[] target = new byte[CIRCULAR_MAX_AREA];
+        final byte[] req = new byte[CIRCULAR_MAX_AREA];
+        final byte[] sim = new byte[CIRCULAR_MAX_AREA];
+        final byte[] primarySim = new byte[CIRCULAR_MAX_AREA];
+        final float[] dist = new float[CIRCULAR_MAX_AREA];
+        final byte[] placeYIdx = new byte[CIRCULAR_MAX_AREA];
+        final byte[] placeYOff = new byte[CIRCULAR_MAX_AREA];
+        final int[] bfsQueue = new int[CIRCULAR_MAX_AREA * 4];
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+    }
 
     static {
         for (Direction dir : Direction.values()) {
@@ -414,7 +452,7 @@ public final class LampOpticsHelper {
 
     /**
      * Data-driven specular reflectivity driven by {@code trd:mirrors} ({@code 0.92f}) and
-     * {@code trd:semi_reflective} ({@code 0.65f}) block tags. Always checks {@code MIRRORS} first.
+     * {@code trd:semi_reflective} ({@code 0.62f}) block tags. Always checks {@code MIRRORS} first.
      */
     public static float getSurfaceReflectivity(BlockState state) {
         if (state.is(Blocks.TINTED_GLASS)) {
@@ -443,6 +481,941 @@ public final class LampOpticsHelper {
 
     public static float getFloodlightBounceReflectivity(BlockState resolvedState) {
         return getSurfaceReflectivity(resolvedState);
+    }
+
+    // ==================== ZERO-ALLOCATION FLAT-GRID SMOOTH LAMP SOLVER (E27 & T8) ====================
+
+    /**
+     * Computes a smooth, circular, strictly wall-occluded set of phantom {@link LampLightBlock} nodes
+     * for omni-directional E27 lamps (Carbon, Tungsten, Fluorescent, LED) using a single-pass flat 3D
+     * {@code byte[]} opacity snapshot (zero per-cell heap allocations, never force-loads chunks).
+     *
+     * @return the horizontal solve radius {@code rGrid} used to index this lamp's bounding volume
+     */
+    public static int solveCircularOmniLight(ServerLevel level, BlockPos origin, Direction facing,
+                                             float coreRadius, int peakLevel,
+                                             int maxNodeCoord, int minReqLevel,
+                                             Long2ByteOpenHashMap outDesiredLights) {
+        if (peakLevel <= 0 || maxNodeCoord <= 0) {
+            return 0;
+        }
+        int clampedPeak = Math.min(15, peakLevel);
+        int clampedMaxCoord = Math.min(maxNodeCoord, LampLightBlock.MAX_VERIFY_RADIUS - 2);
+        int rGrid = Math.min(CIRCULAR_MAX_RADIUS, Mth.ceil(coreRadius) + clampedPeak + 1);
+
+        CircularLightScratch scratch = CIRCULAR_SCRATCH.get();
+        int openDrop = (facing == Direction.DOWN) ? measureOpenDrop(level, origin, scratch.cursor) : 0;
+        boolean doTallBoost = (facing == Direction.DOWN && openDrop >= HIGH_CEILING_MIN_DROP);
+        int dyMin = doTallBoost ? -5 : -3;
+        int dyMax = 1;
+
+        snapshotLocalGrid3D(level, origin, null, rGrid, dyMin, dyMax, scratch);
+
+        solveHorizontalLightSlice(
+                origin, null, null, 0, dyMin, dyMax,
+                coreRadius, clampedPeak, clampedMaxCoord, minReqLevel,
+                rGrid, false, scratch, outDesiredLights
+        );
+
+        if (doTallBoost) {
+            int size = rGrid * 2 + 1;
+            System.arraycopy(scratch.sim, 0, scratch.primarySim, 0, size * size);
+            int drop = Math.min(openDrop, HIGH_CEILING_MIN_DROP);
+            solveHorizontalLightSlice(
+                    origin, null, null, -drop, dyMin, dyMax,
+                    coreRadius, clampedPeak, Math.max(4, clampedMaxCoord - 2), Math.max(minReqLevel, 10),
+                    rGrid, true, scratch, outDesiredLights
+            );
+        }
+        return rGrid;
+    }
+
+    /**
+     * Computes a smooth, elongated stadium/capsule, strictly wall-occluded set of phantom
+     * {@link LampLightBlock} nodes for 2-block T8 linear fixtures (Single &amp; Double, Fluorescent &amp; LED)
+     * using a single-pass flat 3D {@code byte[]} opacity snapshot (zero per-cell heap allocations,
+     * never force-loads chunks).
+     *
+     * @return the horizontal solve radius {@code rGrid} used to index this lamp's bounding volume
+     */
+    public static int solveLinearT8Light(ServerLevel level, BlockPos mainPos, BlockPos extPos,
+                                         Direction mountFace, float coreRadius, int peakLevel,
+                                         int maxSegCoord, int minReqLevel,
+                                         Long2ByteOpenHashMap outDesiredLights) {
+        if (peakLevel <= 0 || maxSegCoord <= 0) {
+            return 0;
+        }
+        int clampedPeak = Math.min(15, peakLevel);
+        // Segment-relative coord bound <= MAX_VERIFY_RADIUS - 2 (= 12) keeps both MAIN and EXTENSION halves
+        // mirror-symmetric while staying strictly within MAX_VERIFY_RADIUS - 1 (= 13) of mainPos.
+        int clampedMaxSegCoord = Math.min(maxSegCoord, LampLightBlock.MAX_VERIFY_RADIUS - 2);
+        int rGrid = Math.min(CIRCULAR_MAX_RADIUS, Mth.ceil(coreRadius) + clampedPeak + 2);
+
+        CircularLightScratch scratch = CIRCULAR_SCRATCH.get();
+        int openDrop = 0;
+        if (mountFace == Direction.DOWN) {
+            openDrop = Math.max(
+                    measureOpenDrop(level, mainPos, scratch.cursor),
+                    measureOpenDrop(level, extPos, scratch.cursor)
+            );
+        }
+        boolean doTallBoost = (mountFace == Direction.DOWN && openDrop >= HIGH_CEILING_MIN_DROP);
+        int dyMin = doTallBoost ? -5 : -3;
+        int dyMax = 1;
+
+        snapshotLocalGrid3D(level, mainPos, extPos, rGrid, dyMin, dyMax, scratch);
+
+        solveHorizontalLightSlice(
+                mainPos, extPos, mountFace, 0, dyMin, dyMax,
+                coreRadius, clampedPeak, clampedMaxSegCoord, minReqLevel,
+                rGrid, false, scratch, outDesiredLights
+        );
+
+        if (doTallBoost) {
+            int size = rGrid * 2 + 1;
+            System.arraycopy(scratch.sim, 0, scratch.primarySim, 0, size * size);
+            int drop = Math.min(openDrop, HIGH_CEILING_MIN_DROP);
+            float boostCore = Math.max(4.0f, coreRadius - 1.8f);
+            int boostPeak = Math.min(14, clampedPeak);
+            int boostMaxSegCoord = Math.max(4, clampedMaxSegCoord - 5);
+            solveHorizontalLightSlice(
+                    mainPos, extPos, mountFace, -drop, dyMin, dyMax,
+                    boostCore, boostPeak, boostMaxSegCoord, Math.max(minReqLevel, 13),
+                    rGrid, true, scratch, outDesiredLights
+            );
+        }
+        return rGrid;
+    }
+
+    private static int measureOpenDrop(ServerLevel level, BlockPos startPos, BlockPos.MutableBlockPos cursor) {
+        int sx = startPos.getX();
+        int sy = startPos.getY();
+        int sz = startPos.getZ();
+        LevelChunk chunk = level.getChunkSource().getChunkNow(sx >> 4, sz >> 4);
+        if (chunk == null) {
+            return 0;
+        }
+        int minBuild = level.getMinBuildHeight();
+        int openDrop = 0;
+        for (int d = 1; d <= HIGH_CEILING_SCAN_LIMIT; d++) {
+            int wy = sy - d;
+            if (wy < minBuild) {
+                break;
+            }
+            cursor.set(sx, wy, sz);
+            if (classifyGridCell(level, chunk, cursor, chunk.getBlockState(cursor)) >= CELL_OPAQUE) {
+                break;
+            }
+            openDrop = d;
+        }
+        return openDrop;
+    }
+
+    /**
+     * Reads the lamp's 3D bounding volume ONCE into {@code s.grid3d} grouped by loaded chunk
+     * ({@code getChunkNow}, never force-loading unloaded chunks).
+     */
+    private static void snapshotLocalGrid3D(ServerLevel level, BlockPos origin, @Nullable BlockPos extPos,
+                                            int rGrid, int dyMin, int dyMax,
+                                            CircularLightScratch s) {
+        int ox = origin.getX();
+        int oy = origin.getY();
+        int oz = origin.getZ();
+        int size = rGrid * 2 + 1;
+        int area = size * size;
+        int height = dyMax - dyMin + 1;
+
+        int minWx = ox - rGrid;
+        int maxWx = ox + rGrid;
+        int minWz = oz - rGrid;
+        int maxWz = oz + rGrid;
+        int minWy = oy + dyMin;
+
+        int minBuild = level.getMinBuildHeight();
+        int maxBuild = level.getMaxBuildHeight();
+
+        int minCx = minWx >> 4;
+        int maxCx = maxWx >> 4;
+        int minCz = minWz >> 4;
+        int maxCz = maxWz >> 4;
+
+        byte[] grid = s.grid3d;
+        BlockPos.MutableBlockPos cursor = s.cursor;
+
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            int x0 = Math.max(minWx, cx << 4);
+            int x1 = Math.min(maxWx, (cx << 4) + 15);
+
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                int z0 = Math.max(minWz, cz << 4);
+                int z1 = Math.min(maxWz, (cz << 4) + 15);
+
+                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) {
+                    // Unloaded chunk: mark CELL_UNLOADED without ever triggering chunk loads
+                    for (int yIdx = 0; yIdx < height; yIdx++) {
+                        int yBase = yIdx * area;
+                        for (int wx = x0; wx <= x1; wx++) {
+                            int rowBase = yBase + (wx - minWx) * size;
+                            for (int wz = z0; wz <= z1; wz++) {
+                                grid[rowBase + (wz - minWz)] = CELL_UNLOADED;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                for (int wx = x0; wx <= x1; wx++) {
+                    int gxOffset = (wx - minWx) * size;
+                    for (int wz = z0; wz <= z1; wz++) {
+                        int colIdx = gxOffset + (wz - minWz);
+                        for (int yIdx = 0; yIdx < height; yIdx++) {
+                            int wy = minWy + yIdx;
+                            if (wy < minBuild || wy >= maxBuild) {
+                                grid[yIdx * area + colIdx] = CELL_OPAQUE;
+                                continue;
+                            }
+                            cursor.set(wx, wy, wz);
+                            grid[yIdx * area + colIdx] = classifyGridCell(level, chunk, cursor, chunk.getBlockState(cursor));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicitly keep the lamp's own block(s) transparent so rays never self-occlude and nodes never overwrite them
+        int origYIdx = -dyMin;
+        if (origYIdx >= 0 && origYIdx < height) {
+            grid[origYIdx * area + rGrid * size + rGrid] = CELL_TRANSPARENT;
+        }
+        if (extPos != null && !extPos.equals(origin)) {
+            int exGx = rGrid + (extPos.getX() - ox);
+            int exYIdx = (extPos.getY() - oy) - dyMin;
+            int exGz = rGrid + (extPos.getZ() - oz);
+            if (exGx >= 0 && exGx < size && exGz >= 0 && exGz < size && exYIdx >= 0 && exYIdx < height) {
+                grid[exYIdx * area + exGx * size + exGz] = CELL_TRANSPARENT;
+            }
+        }
+    }
+
+    /**
+     * Strict voxel opacity classifier matching vanilla lighting + industrial conduits:
+     * <ul>
+     *   <li>{@link #CELL_AIR}: empty air / existing {@link LampLightBlock}.</li>
+     *   <li>{@link #CELL_OPAQUE}: {@code TINTED_GLASS}, {@code getLightBlock >= 15}, or
+     *       {@code canOcclude() && isSolidRender()} (including solid camouflaged {@link PaintableWireBlock}).</li>
+     *   <li>{@link #CELL_TRANSPARENT}: glass/stained glass, panes, cables ({@link WireBlock}), pipes,
+     *       bars, fences, chains, foliage, and lamp/fixture blocks.</li>
+     * </ul>
+     */
+    private static byte classifyGridCell(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState rawState) {
+        if (LampLightBlock.isSafeAirSlot(rawState)) {
+            return CELL_AIR;
+        }
+        BlockState state = resolveOpticalStateFast(chunk, pos, rawState);
+        if (state.is(Blocks.TINTED_GLASS) || state.getLightBlock(level, pos) >= 15) {
+            return CELL_OPAQUE;
+        }
+        Block block = state.getBlock();
+        if ((block instanceof WireBlock && !(block instanceof PaintableWireBlock))
+                || block instanceof ElectricLampBlock
+                || block instanceof EmptySocketBlock
+                || block instanceof LinearFixtureBlock
+                || block instanceof StainedGlassBlock
+                || block instanceof StainedGlassPaneBlock
+                || block instanceof TransparentBlock
+                || block instanceof IronBarsBlock
+                || block instanceof FenceBlock
+                || block instanceof ChainBlock
+                || state.is(Blocks.GLASS)
+                || state.is(Blocks.GLASS_PANE)
+                || state.is(Tags.Blocks.GLASS_BLOCKS)
+                || state.is(Tags.Blocks.GLASS_PANES)) {
+            return CELL_TRANSPARENT;
+        }
+        if (state.canOcclude() && state.isSolidRender(level, pos)) {
+            return CELL_OPAQUE;
+        }
+        return CELL_TRANSPARENT;
+    }
+
+    private static BlockState resolveOpticalStateFast(LevelChunk chunk, BlockPos pos, BlockState rawState) {
+        if (rawState.getBlock() instanceof PaintableWireBlock) {
+            BlockEntity be = chunk.getBlockEntity(pos);
+            if (be instanceof IPaintableConduit conduit) {
+                BlockState mimic = conduit.getMimicState();
+                if (mimic != null && !mimic.isAir() && !(mimic.getBlock() instanceof PaintableWireBlock)) {
+                    return mimic;
+                }
+            }
+        }
+        return rawState;
+    }
+
+    private static void solveHorizontalLightSlice(BlockPos origin, @Nullable BlockPos extPos,
+                                                  @Nullable Direction hemiFace,
+                                                  int dy, int dyMin, int dyMax,
+                                                  float coreRadius, int peakLevel,
+                                                  int maxSegCoord, int minReqLevel,
+                                                  int rGrid, boolean seedFromPrimary,
+                                                  CircularLightScratch s,
+                                                  Long2ByteOpenHashMap outDesiredLights) {
+        int size = rGrid * 2 + 1;
+        int area = size * size;
+        int height = dyMax - dyMin + 1;
+        int origYIdx = -dyMin;
+        int sliceYIdx = dy - dyMin;
+        if (sliceYIdx < 0 || sliceYIdx >= height) {
+            return;
+        }
+
+        int ox = origin.getX();
+        int oy = origin.getY();
+        int oz = origin.getZ();
+        int sliceWorldY = oy + dy;
+        int absDy = Math.abs(dy);
+
+        boolean hasExt = (extPos != null && !extPos.equals(origin));
+        int ex = hasExt ? (extPos.getX() - ox) : 0;
+        int ey = hasExt ? (extPos.getY() - oy) : 0;
+        int ez = hasExt ? (extPos.getZ() - oz) : 0;
+        int extGx = rGrid + ex;
+        int extYIdx = origYIdx + ey;
+        int extGz = rGrid + ez;
+        boolean hasValidExtInGrid = hasExt
+                && extGx >= 0 && extGx < size
+                && extGz >= 0 && extGz < size
+                && extYIdx >= 0 && extYIdx < height;
+        float segLenSq = (float) (ex * ex + ey * ey + ez * ez);
+
+        int mx = hemiFace != null ? hemiFace.getStepX() : 0;
+        int my = hemiFace != null ? hemiFace.getStepY() : 0;
+        int mz = hemiFace != null ? hemiFace.getStepZ() : 0;
+
+        int maxVerify = LampLightBlock.MAX_VERIFY_RADIUS - 1;
+        int minDxCand = Math.max(-maxVerify, Math.min(0, ex) - maxSegCoord);
+        int maxDxCand = Math.min(maxVerify, Math.max(0, ex) + maxSegCoord);
+        int minDzCand = Math.max(-maxVerify, Math.min(0, ez) - maxSegCoord);
+        int maxDzCand = Math.min(maxVerify, Math.max(0, ez) + maxSegCoord);
+
+        byte[] grid = s.grid3d;
+        boolean[] sliceOpaque = s.sliceOpaque;
+        boolean[] los = s.los;
+        byte[] target = s.target;
+        byte[] req = s.req;
+        byte[] sim = s.sim;
+        float[] dist = s.dist;
+        byte[] placeYIdx = s.placeYIdx;
+        byte[] placeYOff = s.placeYOff;
+        int sliceBase = sliceYIdx * area;
+
+        // Pass 1A: Visibility (exact primitive-array 3D DDA + vertical shadow-volume check) & radial target field
+        for (int gx = 0; gx < size; gx++) {
+            int dx = gx - rGrid;
+            int rowBase = gx * size;
+
+            for (int gz = 0; gz < size; gz++) {
+                int dz = gz - rGrid;
+                int idx = rowBase + gz;
+
+                sim[idx] = 0;
+                los[idx] = false;
+                target[idx] = 0;
+                req[idx] = 0;
+                placeYIdx[idx] = -1;
+                placeYOff[idx] = 0;
+
+                // Strict open-hemisphere reflector cutoff for directional linear fixtures
+                if (hemiFace != null && (dx * mx + dy * my + dz * mz) < 0) {
+                    dist[idx] = 0.0f;
+                    sliceOpaque[idx] = true;
+                    continue;
+                }
+
+                boolean isOriginCell = (dx == 0 && dy == 0 && dz == 0)
+                        || (hasExt && dx == ex && dy == ey && dz == ez);
+                byte cell = grid[sliceBase + idx];
+                boolean blocked = !isOriginCell && (cell >= CELL_OPAQUE);
+                sliceOpaque[idx] = blocked;
+                if (blocked) {
+                    dist[idx] = 0.0f;
+                    continue;
+                }
+
+                float d3d;
+                if (hasExt && segLenSq > 0.0f) {
+                    float proj = Mth.clamp((dx * ex + dy * ey + dz * ez) / segLenSq, 0.0f, 1.0f);
+                    float px = dx - proj * ex;
+                    float py = dy - proj * ey;
+                    float pz = dz - proj * ez;
+                    d3d = Mth.sqrt(px * px + py * py + pz * pz);
+                } else {
+                    d3d = Mth.sqrt((float) (dx * dx + dy * dy + dz * dz));
+                }
+                dist[idx] = d3d;
+
+                int t;
+                if (d3d <= coreRadius) {
+                    t = peakLevel;
+                } else {
+                    float raw = peakLevel - (d3d - coreRadius);
+                    t = raw <= 0.0f ? 0 : Math.min(peakLevel, Mth.floor(raw + 0.5f));
+                }
+                if (t <= 0) {
+                    continue;
+                }
+
+                boolean visible = isOriginCell
+                        || hasGridLineOfSight(grid, size, area, height, rGrid, origYIdx, rGrid,
+                        hasValidExtInGrid, extGx, extYIdx, extGz, gx, sliceYIdx, gz);
+                if (!visible) {
+                    continue;
+                }
+
+                // Vertical shadow-volume check on elevated slices: if open air exists below (gx, sliceYIdx, gz),
+                // verify 3D DDA line-of-sight down into the lower room volume so short walls cast clean shadows
+                // instead of getting bypassed by floating overhead phantom nodes.
+                if (!isOriginCell && !seedFromPrimary && sliceYIdx > 0
+                        && grid[(sliceYIdx - 1) * area + idx] < CELL_OPAQUE) {
+                    int yFloor = sliceYIdx - 1;
+                    while (yFloor > 0 && grid[(yFloor - 1) * area + idx] < CELL_OPAQUE) {
+                        yFloor--;
+                    }
+                    int yProbe = Math.max(yFloor, sliceYIdx - 3);
+                    if (!hasGridLineOfSight(grid, size, area, height, rGrid, origYIdx, rGrid,
+                            hasValidExtInGrid, extGx, extYIdx, extGz, gx, yProbe, gz)) {
+                        continue;
+                    }
+                }
+
+                los[idx] = true;
+                target[idx] = (byte) t;
+                if (t == peakLevel) {
+                    req[idx] = (byte) Math.max(1, peakLevel - 1);
+                } else if (t >= minReqLevel) {
+                    req[idx] = (byte) t;
+                }
+            }
+        }
+
+        // Pass 1B: Resolve safe placement slots with wall-cap, shadow-seam, open-top wall, and strict cable fallback rules
+        int minGx = Math.max(0, rGrid + minDxCand);
+        int maxGx = Math.min(size - 1, rGrid + maxDxCand);
+        int minGz = Math.max(0, rGrid + minDzCand);
+        int maxGz = Math.min(size - 1, rGrid + maxDzCand);
+
+        for (int gx = minGx; gx <= maxGx; gx++) {
+            int dx = gx - rGrid;
+            int rowBase = gx * size;
+            for (int gz = minGz; gz <= maxGz; gz++) {
+                int dz = gz - rGrid;
+                int idx = rowBase + gz;
+
+                if (!los[idx] || (target[idx] & 0xFF) < minReqLevel) {
+                    continue;
+                }
+                if ((dx == 0 && dy == 0 && dz == 0) || (hasExt && dx == ex && dy == ey && dz == ez)) {
+                    continue;
+                }
+
+                // Rule A: Never place a phantom light node directly on top of a short wall cap / ledge
+                if (isWallCapCell(grid, size, area, gx, sliceYIdx, gz)) {
+                    continue;
+                }
+
+                // Rule B: Avoid placing boosted nodes directly along a shadow seam or flush against an open-top wall
+                // whose far side is shadowed air (prevents vanilla light from spilling over/around finite test walls)
+                if (isNearShadowSeamOrOpenTopWall(grid, los, size, area, height, gx, sliceYIdx, gz)) {
+                    continue;
+                }
+
+                byte cell = grid[sliceBase + idx];
+                if (cell == CELL_AIR) {
+                    if (Math.abs(dy) <= maxVerify) {
+                        placeYIdx[idx] = (byte) sliceYIdx;
+                        placeYOff[idx] = 0;
+                    }
+                } else if (cell == CELL_TRANSPARENT) {
+                    // Strict cable/pipe fallback: ONLY when the target cell itself is non-opaque transparent,
+                    // AND the fallback cell is safe air, passes exact 3D DDA LOS, and is not a wall cap.
+                    if (hemiFace == Direction.DOWN) {
+                        tryVerticalFallback(grid, size, area, height, rGrid, origYIdx,
+                                hasValidExtInGrid, extGx, extYIdx, extGz,
+                                gx, sliceYIdx - 1, gz, dy - 1, maxVerify, idx, placeYIdx, placeYOff);
+                    } else if (hemiFace == Direction.UP) {
+                        tryVerticalFallback(grid, size, area, height, rGrid, origYIdx,
+                                hasValidExtInGrid, extGx, extYIdx, extGz,
+                                gx, sliceYIdx + 1, gz, dy + 1, maxVerify, idx, placeYIdx, placeYOff);
+                    } else {
+                        if (!tryVerticalFallback(grid, size, area, height, rGrid, origYIdx,
+                                hasValidExtInGrid, extGx, extYIdx, extGz,
+                                gx, sliceYIdx + 1, gz, dy + 1, maxVerify, idx, placeYIdx, placeYOff)) {
+                            tryVerticalFallback(grid, size, area, height, rGrid, origYIdx,
+                                    hasValidExtInGrid, extGx, extYIdx, extGz,
+                                    gx, sliceYIdx - 1, gz, dy - 1, maxVerify, idx, placeYIdx, placeYOff);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Wall-aware 2D Manhattan BFS light simulation seeded from lamp block(s) or inherited vertical falloff
+        if (!seedFromPrimary) {
+            int qTail = 0;
+            int startIdx = rGrid * size + rGrid;
+            if (!sliceOpaque[startIdx] && peakLevel > (sim[startIdx] & 0xFF)) {
+                sim[startIdx] = (byte) peakLevel;
+                s.bfsQueue[qTail++] = startIdx;
+            }
+            if (hasValidExtInGrid && ey == 0) {
+                int extIdx = extGx * size + extGz;
+                if (!sliceOpaque[extIdx] && peakLevel > (sim[extIdx] & 0xFF)) {
+                    sim[extIdx] = (byte) peakLevel;
+                    s.bfsQueue[qTail++] = extIdx;
+                }
+            }
+            if (qTail > 0) {
+                drainManhattanBfs(s, size, 0, qTail);
+            }
+        } else {
+            int qHead = 0;
+            int qTail = 0;
+            int qCap = s.bfsQueue.length;
+            int yMin = Math.min(origYIdx, sliceYIdx);
+            int yMax = Math.max(origYIdx, sliceYIdx);
+            for (int gx = 0; gx < size; gx++) {
+                int rowBase = gx * size;
+                for (int gz = 0; gz < size; gz++) {
+                    int idx = rowBase + gz;
+                    if (sliceOpaque[idx]) {
+                        continue;
+                    }
+                    int inherited = (s.primarySim[idx] & 0xFF) - absDy;
+                    if (inherited <= 0) {
+                        continue;
+                    }
+                    // Verify unobstructed vertical column purely inside flat byte[] grid3d
+                    boolean colClear = true;
+                    for (int yCheck = yMin + 1; yCheck < yMax; yCheck++) {
+                        if (grid[yCheck * area + idx] >= CELL_OPAQUE) {
+                            colClear = false;
+                            break;
+                        }
+                    }
+                    if (colClear && inherited > (sim[idx] & 0xFF)) {
+                        sim[idx] = (byte) inherited;
+                        if (qTail < qCap) {
+                            s.bfsQueue[qTail++] = idx;
+                        }
+                    }
+                }
+            }
+            drainManhattanBfs(s, size, qHead, qTail);
+        }
+
+        // Pass 3: Knight-lattice gain-packed greedy placement compensating Manhattan falloff with zero overshoot
+        for (int iter = 0; iter < CIRCULAR_MAX_NODES_PER_SLICE; iter++) {
+            int bestIdx = -1;
+            int bestScore = Integer.MIN_VALUE;
+            int bestPlaceLvl = 0;
+            int bestEffLvl = 0;
+
+            for (int gx = minGx; gx <= maxGx; gx++) {
+                int dx = gx - rGrid;
+                int rowBase = gx * size;
+                for (int gz = minGz; gz <= maxGz; gz++) {
+                    int idx = rowBase + gz;
+                    if (placeYIdx[idx] < 0 || sliceOpaque[idx]) {
+                        continue;
+                    }
+                    int t = target[idx] & 0xFF;
+                    if (t < minReqLevel) {
+                        continue;
+                    }
+                    int yOff = placeYOff[idx] & 0xFF;
+                    int placeLvl = Math.min(peakLevel, t + yOff);
+                    int effLvl = placeLvl - yOff;
+                    int currentSim = sim[idx] & 0xFF;
+                    if (effLvl <= currentSim) {
+                        continue;
+                    }
+
+                    int gain = computeLocalCoverageGain(s, size, gx, gz, idx, currentSim, effLvl, t == peakLevel);
+                    if (gain <= 0) {
+                        continue;
+                    }
+
+                    // Knight's-move 5-cell cross lattice tie-breaker for peak core minimizes redundant core nodes
+                    int dz = gz - rGrid;
+                    int latticeBonus = (t == peakLevel && Math.floorMod(dx + 2 * dz, 5) == 0) ? 200 : 0;
+                    int score = t * 100000 + gain * 1000 + latticeBonus + Math.round(dist[idx] * 10.0f);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestIdx = idx;
+                        bestPlaceLvl = placeLvl;
+                        bestEffLvl = effLvl;
+                    }
+                }
+            }
+
+            if (bestIdx < 0) {
+                break;
+            }
+
+            int bestGx = bestIdx / size;
+            int bestGz = bestIdx - bestGx * size;
+            int wx = ox + (bestGx - rGrid);
+            int wy = oy + (placeYIdx[bestIdx] + dyMin);
+            int wz = oz + (bestGz - rGrid);
+
+            long packedPos = BlockPos.asLong(wx, wy, wz);
+            byte existing = outDesiredLights.get(packedPos);
+            if (bestPlaceLvl > (existing & 0xFF)) {
+                outDesiredLights.put(packedPos, (byte) bestPlaceLvl);
+            }
+
+            propagateManhattan2D(s, size, bestGx, bestGz, bestEffLvl);
+        }
+    }
+
+    private static boolean isWallCapCell(byte[] grid, int size, int area, int gx, int yIdx, int gz) {
+        if (yIdx <= 0) {
+            return false;
+        }
+        int belowBase = (yIdx - 1) * area;
+        int idx = gx * size + gz;
+        if (grid[belowBase + idx] < CELL_OPAQUE) {
+            return false;
+        }
+        // Continuous flat floor has opaque blocks on all 4 sides; a short wall/ledge cap has open air beside it
+        if (gx > 0 && grid[belowBase + idx - size] < CELL_OPAQUE) return true;
+        if (gx + 1 < size && grid[belowBase + idx + size] < CELL_OPAQUE) return true;
+        if (gz > 0 && grid[belowBase + idx - 1] < CELL_OPAQUE) return true;
+        if (gz + 1 < size && grid[belowBase + idx + 1] < CELL_OPAQUE) return true;
+        return false;
+    }
+
+    private static boolean isNearShadowSeamOrOpenTopWall(byte[] grid, boolean[] los,
+                                                         int size, int area, int height,
+                                                         int gx, int yIdx, int gz) {
+        int sliceBase = yIdx * area;
+        int aboveBase = (yIdx + 1) * area;
+        boolean hasAbove = (yIdx + 1 < height);
+
+        for (int dir = 0; dir < 4; dir++) {
+            int ox = (dir == 0) ? -1 : (dir == 1 ? 1 : 0);
+            int oz = (dir == 2) ? -1 : (dir == 3 ? 1 : 0);
+            int nx = gx + ox;
+            int nz = gz + oz;
+            if (nx < 0 || nx >= size || nz < 0 || nz >= size) {
+                continue;
+            }
+            int ni = nx * size + nz;
+            byte nCell = grid[sliceBase + ni];
+            // Directly adjacent to a shadowed air cell (wall edge shadow seam)
+            if (nCell < CELL_OPAQUE && !los[ni]) {
+                return true;
+            }
+            // Directly against an open-top wall whose far side is shadowed air
+            if (nCell >= CELL_OPAQUE && hasAbove && grid[aboveBase + ni] < CELL_OPAQUE) {
+                int fx = nx + ox;
+                int fz = nz + oz;
+                if (fx >= 0 && fx < size && fz >= 0 && fz < size) {
+                    int fi = fx * size + fz;
+                    if (grid[sliceBase + fi] < CELL_OPAQUE && !los[fi]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean tryVerticalFallback(byte[] grid, int size, int area, int height,
+                                               int rGrid, int origYIdx,
+                                               boolean hasExt, int extGx, int extYIdx, int extGz,
+                                               int gx, int fbYIdx, int gz,
+                                               int fbDy, int maxVerify, int idx,
+                                               byte[] placeYIdx, byte[] placeYOff) {
+        if (fbYIdx < 0 || fbYIdx >= height || Math.abs(fbDy) > maxVerify) {
+            return false;
+        }
+        if (grid[fbYIdx * area + idx] != CELL_AIR) {
+            return false;
+        }
+        if (isWallCapCell(grid, size, area, gx, fbYIdx, gz)) {
+            return false;
+        }
+        if (!hasGridLineOfSight(grid, size, area, height, rGrid, origYIdx, rGrid,
+                hasExt, extGx, extYIdx, extGz, gx, fbYIdx, gz)) {
+            return false;
+        }
+        placeYIdx[idx] = (byte) fbYIdx;
+        placeYOff[idx] = 1;
+        return true;
+    }
+
+    private static boolean hasGridLineOfSight(byte[] grid, int size, int area, int height,
+                                              int ox, int oy, int oz,
+                                              boolean hasExt, int ex, int ey, int ez,
+                                              int tx, int ty, int tz) {
+        if (hasGridLineOfSight3D(grid, size, area, height, ox, oy, oz, tx, ty, tz)) {
+            return true;
+        }
+        return hasExt && hasGridLineOfSight3D(grid, size, area, height, ex, ey, ez, tx, ty, tz);
+    }
+
+    /**
+     * Exact 3D Amanatides-Woo voxel DDA running purely on the flat primitive {@code byte[]} opacity grid
+     * with strict 2-axis and 3-axis anti-corner-squeeze checks (zero heap allocations, zero world lookups).
+     */
+    private static boolean hasGridLineOfSight3D(byte[] grid, int size, int area, int height,
+                                                int sx, int sy, int sz,
+                                                int tx, int ty, int tz) {
+        if (sx == tx && sy == ty && sz == tz) {
+            return true;
+        }
+
+        double dx = tx - sx;
+        double dy = ty - sy;
+        double dz = tz - sz;
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1.0e-6) {
+            return true;
+        }
+        dx /= len;
+        dy /= len;
+        dz /= len;
+
+        int stepX = dx > 1.0e-7 ? 1 : (dx < -1.0e-7 ? -1 : 0);
+        int stepY = dy > 1.0e-7 ? 1 : (dy < -1.0e-7 ? -1 : 0);
+        int stepZ = dz > 1.0e-7 ? 1 : (dz < -1.0e-7 ? -1 : 0);
+
+        double tDeltaX = stepX != 0 ? Math.abs(1.0 / dx) : 1.0e30;
+        double tDeltaY = stepY != 0 ? Math.abs(1.0 / dy) : 1.0e30;
+        double tDeltaZ = stepZ != 0 ? Math.abs(1.0 / dz) : 1.0e30;
+
+        // Ray starts at voxel center (sx + 0.5, sy + 0.5, sz + 0.5) -> distance to first boundary is 0.5*tDelta
+        double tMaxX = stepX != 0 ? 0.5 * tDeltaX : 1.0e30;
+        double tMaxY = stepY != 0 ? 0.5 * tDeltaY : 1.0e30;
+        double tMaxZ = stepZ != 0 ? 0.5 * tDeltaZ : 1.0e30;
+
+        int vx = sx;
+        int vy = sy;
+        int vz = sz;
+        int maxSteps = Math.abs(tx - sx) + Math.abs(ty - sy) + Math.abs(tz - sz) + 2;
+
+        for (int step = 0; step < maxSteps; step++) {
+            double minT = Math.min(tMaxX, Math.min(tMaxY, tMaxZ));
+            boolean stepOnX = (stepX != 0) && (tMaxX <= minT + CORNER_TIE_EPS);
+            boolean stepOnY = (stepY != 0) && (tMaxY <= minT + CORNER_TIE_EPS);
+            boolean stepOnZ = (stepZ != 0) && (tMaxZ <= minT + CORNER_TIE_EPS);
+            int axesStepped = (stepOnX ? 1 : 0) + (stepOnY ? 1 : 0) + (stepOnZ ? 1 : 0);
+
+            if (axesStepped >= 2) {
+                boolean bx = stepOnX && isGridCellBlocked(grid, size, area, height, vx + stepX, vy, vz);
+                boolean by = stepOnY && isGridCellBlocked(grid, size, area, height, vx, vy + stepY, vz);
+                boolean bz = stepOnZ && isGridCellBlocked(grid, size, area, height, vx, vy, vz + stepZ);
+                if ((stepOnX && stepOnZ && bx && bz)
+                        || (stepOnX && stepOnY && bx && by)
+                        || (stepOnY && stepOnZ && by && bz)) {
+                    return false;
+                }
+                if (axesStepped == 3) {
+                    boolean bxy = isGridCellBlocked(grid, size, area, height, vx + stepX, vy + stepY, vz);
+                    boolean bxz = isGridCellBlocked(grid, size, area, height, vx + stepX, vy, vz + stepZ);
+                    boolean byz = isGridCellBlocked(grid, size, area, height, vx, vy + stepY, vz + stepZ);
+                    if ((bx && byz) || (by && bxz) || (bz && bxy)) {
+                        return false;
+                    }
+                }
+            }
+
+            if (stepOnX) { vx += stepX; tMaxX += tDeltaX; }
+            if (stepOnY) { vy += stepY; tMaxY += tDeltaY; }
+            if (stepOnZ) { vz += stepZ; tMaxZ += tDeltaZ; }
+
+            if (isGridCellBlocked(grid, size, area, height, vx, vy, vz)) {
+                return false;
+            }
+            if (vx == tx && vy == ty && vz == tz) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isGridCellBlocked(byte[] grid, int size, int area, int height, int x, int y, int z) {
+        if (x < 0 || x >= size || z < 0 || z >= size || y < 0 || y >= height) {
+            return true;
+        }
+        return grid[y * area + x * size + z] >= CELL_OPAQUE;
+    }
+
+    private static int computeLocalCoverageGain(CircularLightScratch s, int size,
+                                                int gx, int gz, int idx,
+                                                int currentSim, int effLvl, boolean isPeakBand) {
+        byte[] req = s.req;
+        byte[] sim = s.sim;
+        boolean[] opaque = s.sliceOpaque;
+
+        int gain = 0;
+        int r0 = req[idx] & 0xFF;
+        if (r0 > currentSim && effLvl >= r0) {
+            gain += 4;
+        }
+
+        int nl1 = effLvl - 1;
+        if (nl1 > 0) {
+            if (gx > 0) {
+                int ni = idx - size;
+                if (!opaque[ni]) {
+                    int rn = req[ni] & 0xFF;
+                    if (rn > (sim[ni] & 0xFF) && nl1 >= rn) gain += 4;
+                }
+            }
+            if (gx + 1 < size) {
+                int ni = idx + size;
+                if (!opaque[ni]) {
+                    int rn = req[ni] & 0xFF;
+                    if (rn > (sim[ni] & 0xFF) && nl1 >= rn) gain += 4;
+                }
+            }
+            if (gz > 0) {
+                int ni = idx - 1;
+                if (!opaque[ni]) {
+                    int rn = req[ni] & 0xFF;
+                    if (rn > (sim[ni] & 0xFF) && nl1 >= rn) gain += 4;
+                }
+            }
+            if (gz + 1 < size) {
+                int ni = idx + 1;
+                if (!opaque[ni]) {
+                    int rn = req[ni] & 0xFF;
+                    if (rn > (sim[ni] & 0xFF) && nl1 >= rn) gain += 4;
+                }
+            }
+        }
+
+        if (!isPeakBand) {
+            int nl2 = effLvl - 2;
+            if (nl2 > 0) {
+                if (gx >= 2) {
+                    int ni = idx - size * 2;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gx + 2 < size) {
+                    int ni = idx + size * 2;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gz >= 2) {
+                    int ni = idx - 2;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gz + 2 < size) {
+                    int ni = idx + 2;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gx > 0 && gz > 0) {
+                    int ni = idx - size - 1;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gx > 0 && gz + 1 < size) {
+                    int ni = idx - size + 1;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gx + 1 < size && gz > 0) {
+                    int ni = idx + size - 1;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+                if (gx + 1 < size && gz + 1 < size) {
+                    int ni = idx + size + 1;
+                    if (!opaque[ni]) {
+                        int rn = req[ni] & 0xFF;
+                        if (rn > (sim[ni] & 0xFF) && nl2 >= rn) gain += 2;
+                    }
+                }
+            }
+        }
+        return gain;
+    }
+
+    private static void propagateManhattan2D(CircularLightScratch s, int size, int startGx, int startGz, int levelVal) {
+        int startIdx = startGx * size + startGz;
+        if (s.sliceOpaque[startIdx] || levelVal <= (s.sim[startIdx] & 0xFF)) {
+            return;
+        }
+        s.sim[startIdx] = (byte) levelVal;
+        s.bfsQueue[0] = startIdx;
+        drainManhattanBfs(s, size, 0, 1);
+    }
+
+    private static void drainManhattanBfs(CircularLightScratch s, int size, int qHead, int qTail) {
+        int[] queue = s.bfsQueue;
+        int qCap = queue.length;
+        byte[] sim = s.sim;
+        boolean[] opaque = s.sliceOpaque;
+
+        while (qHead < qTail) {
+            int idx = queue[qHead++];
+            int curLvl = sim[idx] & 0xFF;
+            if (curLvl <= 1) {
+                continue;
+            }
+            int nextLvl = curLvl - 1;
+            int gx = idx / size;
+            int gz = idx - gx * size;
+
+            if (gx > 0) {
+                int nIdx = idx - size;
+                if (!opaque[nIdx] && nextLvl > (sim[nIdx] & 0xFF)) {
+                    sim[nIdx] = (byte) nextLvl;
+                    if (qTail < qCap) queue[qTail++] = nIdx;
+                }
+            }
+            if (gx + 1 < size) {
+                int nIdx = idx + size;
+                if (!opaque[nIdx] && nextLvl > (sim[nIdx] & 0xFF)) {
+                    sim[nIdx] = (byte) nextLvl;
+                    if (qTail < qCap) queue[qTail++] = nIdx;
+                }
+            }
+            if (gz > 0) {
+                int nIdx = idx - 1;
+                if (!opaque[nIdx] && nextLvl > (sim[nIdx] & 0xFF)) {
+                    sim[nIdx] = (byte) nextLvl;
+                    if (qTail < qCap) queue[qTail++] = nIdx;
+                }
+            }
+            if (gz + 1 < size) {
+                int nIdx = idx + 1;
+                if (!opaque[nIdx] && nextLvl > (sim[nIdx] & 0xFF)) {
+                    sim[nIdx] = (byte) nextLvl;
+                    if (qTail < qCap) queue[qTail++] = nIdx;
+                }
+            }
+        }
     }
 
     // ==================== E27 & T8 PHYSICS RAY BUNDLE SOLVERS ====================

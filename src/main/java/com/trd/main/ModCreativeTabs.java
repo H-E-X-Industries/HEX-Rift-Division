@@ -340,6 +340,7 @@ public class ModCreativeTabs {
                         output.accept(ModBlocks.ROTARY_TABLE.get());
                         output.accept(ModBlocks.PIPE_DRUM.get());
                         output.accept(ModBlocks.DRILL_PIPE.get());
+                        output.accept(ModBlocks.THREE_PHASE_SEPARATOR.get());
                     })
                     .build());
 

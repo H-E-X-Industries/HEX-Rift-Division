@@ -30,6 +30,7 @@ public class ModModels {
     public static final PartialModel FUEL_TANK_BIG = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/fuel_tank_big"));
     public static final PartialModel FUEL_TANK_SMALL = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/fuel_tank_small"));
     public static final PartialModel BOILER = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/boiler"));
+    public static final PartialModel THREE_PHASE_SEPARATOR = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/3separator"));
 
     public static final PartialModel STEAM_ENGINE_BASE = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/steam_engine_base"));
     public static final PartialModel STEAM_ENGINE_CRANKSHAFT = PartialModel.of(ResourceLocation.fromNamespaceAndPath("trd", "block/crankshaft"));

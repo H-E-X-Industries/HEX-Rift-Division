@@ -9,6 +9,7 @@ import com.trd.block.basic.industrial.lighting.LampLightBlock;
 import com.trd.block.basic.industrial.lighting.LinearFixtureBlock;
 import com.trd.block.basic.industrial.lighting.LinearTubeType;
 import com.trd.block.entity.ModBlockEntities;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -34,7 +35,6 @@ import org.joml.Matrix3f;
 import org.joml.Quaternionf;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -54,8 +54,6 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
     private static final int FLUORESCENT_STEADY_TICK = 16;
     // Below 15% remaining life, fluorescent T8 tubes emit occasional subtle industrial warning stutters
     private static final float FLUORESCENT_EOL_FLICKER_THRESHOLD = 0.15f;
-    // Staggered 40-tick (2.0 s) revalidation cadence: hash-distributed across ticks so 20+ fixtures never spike
-    private static final int LIGHT_VALIDATE_INTERVAL = 40;
 
     private final LinearTubeType[] slots = new LinearTubeType[]{LinearTubeType.NONE, LinearTubeType.NONE};
     private final float[] slotDurability = new float[]{1.0f, 1.0f};
@@ -67,11 +65,11 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
     private long energyStored = 0L;
     private long lastReceivedTick = -1L;
 
-    // Tracks placed LampLightBlock positions -> last claimed level for zero-churn diff-only updates
-    private final Map<BlockPos, Integer> activeLightNodes = new HashMap<>(96);
-    private final Map<BlockPos, Integer> desiredLightBuffer = new HashMap<>(160);
-    private final LampOpticsHelper.RayScratch rayScratch = new LampOpticsHelper.RayScratch();
+    // Tracks placed LampLightBlock positions -> last claimed level for NBT persistence & diff-only updates
+    private final Map<BlockPos, Integer> activeLightNodes = new HashMap<>(160);
+    private final Long2ByteOpenHashMap desiredLightBuffer = new Long2ByteOpenHashMap(200);
     private boolean lightNodesDirty = true;
+    private boolean lightNodesComputed = false;
     private int lastSteadyFluoCount = 0;
     private int lastSteadyLedCount = 0;
 
@@ -366,6 +364,9 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
 
     public void markLightNodesDirty() {
         this.lightNodesDirty = true;
+        if (level instanceof ServerLevel serverLevel && isMain() && (lastSteadyFluoCount + lastSteadyLedCount) > 0) {
+            LampLightManager.get(serverLevel).markLampDirty(worldPosition);
+        }
     }
 
     public boolean ownsLightNode(BlockPos lightPos) {
@@ -611,14 +612,14 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
             syncToClients();
         }
 
-        // Manage physics-traced open-hemisphere air-light nodes across BOTH blocks (event-driven + staggered 40t validation)
+        // Strictly event-driven open-hemisphere air-light nodes via LampLightManager (ZERO per-tick idle polling!)
         if (steadyTotal > 0) {
-            boolean staggeredValidate = Math.floorMod(level.getGameTime() + Math.abs((long) pos.hashCode()), LIGHT_VALIDATE_INTERVAL) == 0L;
-            if (lightNodesDirty || activeLightNodes.isEmpty() || staggeredValidate) {
+            if (lightNodesDirty || !lightNodesComputed) {
                 lightNodesDirty = false;
-                updateElongatedLightNodes(level, pos, extPos, updatedMain, steadyFluoCount, steadyLedCount);
+                lightNodesComputed = true;
+                LampLightManager.get(level).markLampDirty(pos);
             }
-        } else if (!activeLightNodes.isEmpty()) {
+        } else if (!activeLightNodes.isEmpty() || lightNodesComputed) {
             cleanupLightNodes(level);
         }
     }
@@ -712,7 +713,8 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
             // Immediately adjust helper light coverage (2-tube -> 1-tube or full cleanup if all tubes broken)
             if (steadyFluo + steadyLed > 0 && anyStillLit) {
                 lightNodesDirty = false;
-                updateElongatedLightNodes(level, pos, extPos, updatedMain, steadyFluo, steadyLed);
+                lightNodesComputed = true;
+                LampLightManager.get(level).markLampDirty(pos);
             } else {
                 cleanupLightNodes(level);
             }
@@ -734,7 +736,28 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
         return state;
     }
 
-    // ==================== DUAL-HALF DIRECTIONAL 3D OPTICAL RAY ILLUMINATION ====================
+    // ==================== SMOOTH DUAL-HALF OPEN-HEMISPHERE ILLUMINATION ====================
+
+    /**
+     * Invoked by {@link LampLightManager} under its bounded per-tick recalculation budget when
+     * this fixture turns on, changes active tubes, or when a block changes inside its bounding volume.
+     */
+    public void recalculateLightNodesFromManager(ServerLevel level) {
+        if (!isMain()) {
+            return;
+        }
+        BlockState state = getBlockState();
+        if (!(state.getBlock() instanceof LinearFixtureBlock)
+                || !state.getValue(LinearFixtureBlock.LIT)
+                || (lastSteadyFluoCount + lastSteadyLedCount) <= 0) {
+            cleanupLightNodes(level);
+            return;
+        }
+        lightNodesDirty = false;
+        lightNodesComputed = true;
+        BlockPos extPos = LinearFixtureBlock.getPartnerPos(worldPosition, state);
+        updateElongatedLightNodes(level, worldPosition, extPos, state, lastSteadyFluoCount, lastSteadyLedCount);
+    }
 
     private void updateElongatedLightNodes(ServerLevel level, BlockPos mainPos, BlockPos extPos,
                                            BlockState state, int fluoCount, int ledCount) {
@@ -746,56 +769,47 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
 
         Direction mountFace = state.getValue(LinearFixtureBlock.MOUNT_FACE);
 
-        // Scale optical reach & luminous energy cleanly by active working tube count & type
-        float maxRange;
-        float initialEnergy;
+        // Scale smooth stadium/capsule reach cleanly by active working tube count & type:
+        // 1x Fluo < 1x LED < 2x Fluo < 1x Fluo + 1x LED < 2x LED
+        float coreRadius;
+        int maxSegCoord;
+        int minReqLevel = 8;
         if (total == 1 && fluoCount == 1) {
-            maxRange = 7.4f;
-            initialEnergy = 0.94f;
+            coreRadius = 4.0f;
+            maxSegCoord = 10;
         } else if (total == 1) {
-            maxRange = 8.8f;
-            initialEnergy = 1.00f;
+            coreRadius = 6.0f;
+            maxSegCoord = 11;
+        } else if (ledCount == 0) {
+            coreRadius = 6.8f;
+            maxSegCoord = 12;
+        } else if (ledCount == 1) {
+            coreRadius = 7.4f;
+            maxSegCoord = 12;
         } else {
-            // 2 active working tubes: 2x Fluo (10.0b) < 1 Fluo + 1 LED (10.6b) < 2x LED (11.4b)
-            maxRange = (ledCount == 2) ? 11.4f : (ledCount == 1 ? 10.6f : 10.0f);
-            initialEnergy = 1.00f;
+            coreRadius = 8.0f;
+            maxSegCoord = 12;
         }
 
-        Map<BlockPos, Integer> desired = this.desiredLightBuffer;
+        Long2ByteOpenHashMap desired = this.desiredLightBuffer;
         desired.clear();
+        desired.defaultReturnValue((byte) 0);
 
-        // Cast 32 rays total (16 per half) strictly into the open hemisphere away from opaque metal reflector
-        LampOpticsHelper.traceLinearT8Rays(
-                level, mainPos, extPos, mountFace, maxRange, 15, initialEnergy, desired, this.rayScratch
+        // Zero-allocation flat 3D byte[] opacity grid solver with exact 3D DDA & wall-aware BFS
+        int rGrid = LampOpticsHelper.solveLinearT8Light(
+                level, mainPos, extPos, mountFace, coreRadius, 15, maxSegCoord, minReqLevel, desired
         );
 
-        // Release stale nodes no longer illuminated (preserving ref-counted ownership by other lamps)
-        boolean changed = false;
-        Iterator<Map.Entry<BlockPos, Integer>> it = activeLightNodes.entrySet().iterator();
-        while (it.hasNext()) {
-            BlockPos oldPos = it.next().getKey();
-            if (!desired.containsKey(oldPos)) {
-                LampLightBlock.releaseLightNode(level, oldPos, mainPos, true);
-                it.remove();
-                changed = true;
-            }
-        }
+        int minX = Math.min(mainPos.getX(), extPos.getX()) - rGrid;
+        int maxX = Math.max(mainPos.getX(), extPos.getX()) + rGrid;
+        int minY = Math.min(mainPos.getY(), extPos.getY()) - 6;
+        int maxY = Math.max(mainPos.getY(), extPos.getY()) + 2;
+        int minZ = Math.min(mainPos.getZ(), extPos.getZ()) - rGrid;
+        int maxZ = Math.max(mainPos.getZ(), extPos.getZ()) + rGrid;
 
-        // Strict diff-only updates: skip setBlock/claim completely when node level and block state are unchanged
-        for (Map.Entry<BlockPos, Integer> entry : desired.entrySet()) {
-            BlockPos nodePos = entry.getKey();
-            int nodeLevel = entry.getValue();
-            Integer prevLevel = activeLightNodes.get(nodePos);
-            if (prevLevel != null && prevLevel.intValue() == nodeLevel
-                    && level.isLoaded(nodePos)
-                    && level.getBlockState(nodePos).is(ModBlocks.LAMP_LIGHT.get())) {
-                continue;
-            }
-            if (LampLightBlock.claimLightNode(level, nodePos, mainPos, nodeLevel)) {
-                activeLightNodes.put(nodePos, nodeLevel);
-                changed = true;
-            }
-        }
+        boolean changed = LampLightManager.get(level).applyLampNodes(
+                mainPos, minX, minY, minZ, maxX, maxY, maxZ, desired, activeLightNodes
+        );
         desired.clear();
 
         if (changed) {
@@ -804,14 +818,22 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
     }
 
     public void cleanupLightNodes(ServerLevel level) {
+        LampLightManager manager = LampLightManager.get(level);
+        manager.unregisterLamp(worldPosition, true);
         if (!activeLightNodes.isEmpty()) {
             for (BlockPos nodePos : activeLightNodes.keySet()) {
-                LampLightBlock.releaseLightNode(level, nodePos, worldPosition, true);
+                manager.releaseLightNode(nodePos, worldPosition, true);
             }
             activeLightNodes.clear();
             setChanged();
         }
         lightNodesDirty = true;
+        lightNodesComputed = false;
+    }
+
+    public int getLightNodeLevel(BlockPos lightPos) {
+        Integer lvl = activeLightNodes.get(lightPos);
+        return lvl != null ? lvl : -1;
     }
 
     // ==================== LIFECYCLE ====================
@@ -821,14 +843,25 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
         super.onLoad();
         if (level instanceof ServerLevel serverLevel) {
             EnergyNetworkManager.get(serverLevel).refreshNode(worldPosition);
-            if (isMain() && !activeLightNodes.isEmpty()) {
-                int lvl = getExtendedLightLevel();
-                if (lvl > 0) {
-                    for (BlockPos nodePos : activeLightNodes.keySet()) {
-                        LampLightBlock.registerOwnerInMemory(serverLevel, nodePos, worldPosition, lvl);
+            if (isMain()) {
+                if (!activeLightNodes.isEmpty()) {
+                    int fallbackLvl = getExtendedLightLevel();
+                    if (fallbackLvl > 0) {
+                        int r = 24;
+                        int ox = worldPosition.getX();
+                        int oy = worldPosition.getY();
+                        int oz = worldPosition.getZ();
+                        LampLightManager.get(serverLevel).registerLoadedNodes(
+                                worldPosition,
+                                ox - r, oy - 6, oz - r,
+                                ox + r, oy + 2, oz + r,
+                                activeLightNodes,
+                                fallbackLvl
+                        );
                     }
                 }
                 lightNodesDirty = true;
+                lightNodesComputed = false;
             }
         } else if (level != null && level.isClientSide() && isMain()) {
             refreshClientModelData(false);
@@ -842,14 +875,15 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
         super.setRemoved();
         if (level instanceof ServerLevel serverLevel) {
             serverLevel.invalidateCapabilities(worldPosition);
-            if (isMain() && !activeLightNodes.isEmpty()) {
+            if (isMain()) {
                 boolean blockGone = serverLevel.isLoaded(worldPosition)
                         && !(serverLevel.getBlockState(worldPosition).getBlock() instanceof LinearFixtureBlock);
                 if (blockGone) {
                     cleanupLightNodes(serverLevel);
                 } else {
-                    for (BlockPos nodePos : activeLightNodes.keySet()) {
-                        LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
+                    LampLightManager manager = LampLightManager.getIfPresent(serverLevel);
+                    if (manager != null) {
+                        manager.unregisterLamp(worldPosition, false);
                     }
                 }
             }
@@ -863,9 +897,10 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
     public void onChunkUnloaded() {
         super.onChunkUnloaded();
         if (level instanceof ServerLevel serverLevel) {
-            if (isMain() && !activeLightNodes.isEmpty()) {
-                for (BlockPos nodePos : activeLightNodes.keySet()) {
-                    LampLightBlock.releaseLightNode(serverLevel, nodePos, worldPosition, false);
+            if (isMain()) {
+                LampLightManager manager = LampLightManager.getIfPresent(serverLevel);
+                if (manager != null) {
+                    manager.unregisterLamp(worldPosition, false);
                 }
             }
             EnergyNetworkManager.get(serverLevel).removeNode(worldPosition);
@@ -897,8 +932,18 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
         tag.putLong("Energy", energyStored);
         tag.putLong("LastReceivedTick", lastReceivedTick);
 
-        long[] nodeLongs = activeLightNodes.keySet().stream().mapToLong(BlockPos::asLong).toArray();
+        int nodeCount = activeLightNodes.size();
+        long[] nodeLongs = new long[nodeCount];
+        byte[] nodeLevels = new byte[nodeCount];
+        int idx = 0;
+        for (Map.Entry<BlockPos, Integer> entry : activeLightNodes.entrySet()) {
+            nodeLongs[idx] = entry.getKey().asLong();
+            int lvl = entry.getValue() != null ? entry.getValue() : -1;
+            nodeLevels[idx] = (byte) Math.max(-1, Math.min(15, lvl));
+            idx++;
+        }
         tag.putLongArray("LightNodes", nodeLongs);
+        tag.putByteArray("LightNodeLevels", nodeLevels);
     }
 
     @Override
@@ -921,12 +966,15 @@ public class LinearFixtureBlockEntity extends BlockEntity implements IEnergyRece
 
         activeLightNodes.clear();
         if (tag.contains("LightNodes")) {
-            for (long posLong : tag.getLongArray("LightNodes")) {
-                // Unknown persisted level (-1) forces clean one-time verification on first optics update
-                activeLightNodes.put(BlockPos.of(posLong), -1);
+            long[] posLongs = tag.getLongArray("LightNodes");
+            byte[] lvlBytes = tag.contains("LightNodeLevels") ? tag.getByteArray("LightNodeLevels") : null;
+            for (int i = 0; i < posLongs.length; i++) {
+                int savedLvl = (lvlBytes != null && i < lvlBytes.length && lvlBytes[i] > 0) ? (lvlBytes[i] & 0xFF) : -1;
+                activeLightNodes.put(BlockPos.of(posLongs[i]), savedLvl);
             }
         }
         lightNodesDirty = true;
+        lightNodesComputed = false;
         refreshClientModelData(true);
     }
 

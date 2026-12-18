@@ -4,7 +4,7 @@
   "flip_v": true,
   "automatic_culling": false,
   "emissive_ambient": false,
-  "render_type": "minecraft:cutout",
+  "render_type": "minecraft:solid",
   "textures": {
     "particle": "trd:block/floodlight_particle"
   }
