@@ -3,11 +3,11 @@ package com.trd.block.basic.industrial.radio;
 import com.mojang.serialization.MapCodec;
 import com.trd.block.entity.ModBlockEntities;
 import com.trd.block.entity.industrial.radio.PortableRadioBlockEntity;
+import com.trd.sound.ModSounds;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.Containers;
 import net.minecraft.world.InteractionResult;
@@ -128,21 +128,22 @@ public class PortableRadioBlock extends BaseEntityBlock {
                         float delta = player.isShiftKeyDown() ? -0.10f : 0.10f;
                         float newVol = radio.adjustVolumeFromKnob(delta);
                         int pct = Math.round(newVol * 100.0f);
-                        float pitch = 0.85f + newVol * 0.45f;
-                        level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.55f, pitch);
+                        float pitch = 0.90f + newVol * 0.22f;
+                        level.playSound(null, pos, ModSounds.PORTABLE_RADIO_KNOB_CLICK.get(), SoundSource.BLOCKS, 0.72f, pitch);
                         player.displayClientMessage(Component.translatable("message.trd.portable_radio.volume", pct), true);
                     }
                     case HIT_TUNE_KNOB -> {
                         int step = player.isShiftKeyDown() ? -1 : 1;
                         String selectedUrl = radio.cycleRecentStationFromKnob(step);
                         if (selectedUrl == null) {
-                            level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.35f, 0.55f);
+                            level.playSound(null, pos, ModSounds.PORTABLE_RADIO_KNOB_CLICK.get(), SoundSource.BLOCKS, 0.45f, 0.72f);
                             player.displayClientMessage(Component.translatable("message.trd.portable_radio.no_recent"), true);
                         } else {
                             int idx = radio.getActiveRecentIndex() + 1;
                             int total = radio.getRecentUrls().size();
                             String shortName = PortableRadioBlockEntity.formatShortStationName(selectedUrl);
-                            level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.65f, 1.15f);
+                            float pitch = 1.04f + level.random.nextFloat() * 0.08f;
+                            level.playSound(null, pos, ModSounds.PORTABLE_RADIO_KNOB_CLICK.get(), SoundSource.BLOCKS, 0.74f, pitch);
                             player.displayClientMessage(
                                     Component.translatable("message.trd.portable_radio.station", idx, total, shortName),
                                     true
@@ -154,25 +155,25 @@ public class PortableRadioBlock extends BaseEntityBlock {
                         switch (result) {
                             case STARTED -> {
                                 String shortName = PortableRadioBlockEntity.formatShortStationName(radio.getStreamUrl());
-                                level.playSound(null, pos, SoundEvents.STONE_BUTTON_CLICK_ON, SoundSource.BLOCKS, 0.60f, 1.15f);
+                                level.playSound(null, pos, ModSounds.PORTABLE_RADIO_BUTTON_PLAY.get(), SoundSource.BLOCKS, 0.75f, 1.0f);
                                 player.displayClientMessage(
                                         Component.translatable("message.trd.portable_radio.playing", shortName),
                                         true
                                 );
                             }
                             case NO_URL -> {
-                                level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.35f, 0.55f);
+                                level.playSound(null, pos, ModSounds.PORTABLE_RADIO_BUTTON_PLAY.get(), SoundSource.BLOCKS, 0.45f, 0.74f);
                                 player.displayClientMessage(Component.translatable("message.trd.portable_radio.no_url"), true);
                             }
                             case NO_POWER -> {
-                                level.playSound(null, pos, SoundEvents.LEVER_CLICK, SoundSource.BLOCKS, 0.35f, 0.50f);
+                                level.playSound(null, pos, ModSounds.PORTABLE_RADIO_BUTTON_PLAY.get(), SoundSource.BLOCKS, 0.45f, 0.68f);
                                 player.displayClientMessage(Component.translatable("message.trd.portable_radio.no_power"), true);
                             }
                         }
                     }
                     case HIT_STOP_BUTTON -> {
                         radio.handleStopAction();
-                        level.playSound(null, pos, SoundEvents.STONE_BUTTON_CLICK_OFF, SoundSource.BLOCKS, 0.60f, 0.90f);
+                        level.playSound(null, pos, ModSounds.PORTABLE_RADIO_BUTTON_STOP.get(), SoundSource.BLOCKS, 0.75f, 1.0f);
                         player.displayClientMessage(Component.translatable("message.trd.portable_radio.stopped"), true);
                     }
                 }

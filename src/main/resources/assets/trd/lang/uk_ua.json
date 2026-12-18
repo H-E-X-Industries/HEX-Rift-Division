@@ -1184,5 +1184,8 @@
     "message.trd.portable_radio.playing": "Відтворення: %s",
     "message.trd.portable_radio.stopped": "Зупинено",
     "message.trd.portable_radio.no_url": "URL потоку не задано",
-    "message.trd.portable_radio.no_power": "Немає живлення"
+    "message.trd.portable_radio.no_power": "Немає живлення",
+    "subtitles.trd.portable_radio.knob_click": "Клацання ручки радіо",
+    "subtitles.trd.portable_radio.button_play": "Натискання кнопки запуску радіо",
+    "subtitles.trd.portable_radio.button_stop": "Натискання кнопки зупинки радіо"
 }

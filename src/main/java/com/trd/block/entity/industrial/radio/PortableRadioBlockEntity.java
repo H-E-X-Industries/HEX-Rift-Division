@@ -41,12 +41,17 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Battery-only Portable Radio BlockEntity.
@@ -56,6 +61,8 @@ import java.util.Locale;
  * - Stores up to 6 deduplicated recent http/https URLs (newest first).
  */
 public class PortableRadioBlockEntity extends BlockEntity implements MenuProvider {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("TRD-PortableRadio");
 
     public static final int MAX_ENERGY = 4000;
     public static final int LOW_BATTERY_THRESHOLD = (int) (MAX_ENERGY * 0.15f); // 600 FE (15%)
@@ -79,6 +86,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     private int activeRecentIndex = -1;
     // Quantized low-battery crackle intensity (0 = healthy/charging, 1..10 = <15% down to ~0% with no battery charge left)
     private int lowPowerLevel = 0;
+    private boolean pendingCleanupSave = false;
     private final List<String> recentUrls = new ArrayList<>(MAX_RECENT_URLS);
 
     // Lightweight client-only primitive smoothing state for 3D knob rotation (zero allocations)
@@ -146,20 +154,201 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         return stack.getItem() instanceof ModBatteryItem || stack.getItem() instanceof EnergyCellItem;
     }
 
-    public static boolean isValidStreamUrl(String raw) {
-        if (raw == null) return false;
-        String trimmed = raw.trim();
-        if (trimmed.isEmpty() || trimmed.length() > MAX_URL_LENGTH) return false;
-        try {
-            URI uri = URI.create(trimmed);
-            String scheme = uri.getScheme();
-            if (scheme == null) return false;
-            String lower = scheme.toLowerCase(Locale.ROOT);
-            if (!lower.equals("http") && !lower.equals("https")) return false;
-            return uri.getHost() != null && !uri.getHost().isEmpty();
-        } catch (Exception e) {
-            return false;
+    /**
+     * Cleans a pasted or typed stream URL:
+     * - Strips invisible Unicode format/control chars (ZWSP, ZWNJ, ZWJ, BOM, soft hyphen, CR/LF/TAB)
+     * - Normalizes Unicode spaces (NBSP, thin/fullwidth spaces) and trims
+     * - Unwraps surrounding quotes, backticks, angle/square/round brackets, and trailing delimiters
+     * - If a new http(s):// URL was accidentally pasted next to an existing URL or label, extracts the latest URL
+     */
+    public static String sanitizeStreamUrl(@Nullable String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            // Drop zero-width / BOM / soft-hyphen / ASCII control chars
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF'
+                    || c == '\u2060' || c == '\u00AD' || c == '\r' || c == '\n' || c == '\t') {
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F) {
+                continue;
+            }
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '\u00A0') {
+                sb.append(' ');
+            } else {
+                sb.append(c);
+            }
         }
+        String s = stripOuterDelimiters(sb.toString().trim());
+        if (s.isEmpty()) return "";
+
+        // If whitespace remains (e.g. "Kiss FM: https://..." or two pasted URLs separated by space),
+        // take the last whitespace-delimited http(s):// token.
+        if (s.indexOf(' ') >= 0) {
+            String[] parts = s.split("\\s+");
+            for (int i = parts.length - 1; i >= 0; i--) {
+                String token = stripOuterDelimiters(parts[i]);
+                String lower = token.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                    s = token;
+                    break;
+                }
+            }
+        }
+
+        // Rescue accidental paste directly onto the end of an existing URL without clearing the EditBox
+        // (e.g. "https://old.fm/Ahttps://new.fm/B") without breaking query params (?url=https://...) or /proxy/https://...
+        int queryIdx = s.indexOf('?');
+        int searchEnd = queryIdx >= 0 ? queryIdx : s.length();
+        String prefixLower = s.substring(0, searchEnd).toLowerCase(Locale.ROOT);
+        int secondHttp = Math.max(prefixLower.lastIndexOf("https://"), prefixLower.lastIndexOf("http://"));
+        if (secondHttp > 0) {
+            char prev = s.charAt(secondHttp - 1);
+            if (prev != '/' && prev != '=' && prev != '?' && prev != '&') {
+                s = stripOuterDelimiters(s.substring(secondHttp));
+            }
+        }
+
+        return s;
+    }
+
+    private static String stripOuterDelimiters(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end) {
+            char c = s.charAt(start);
+            if (c == ' ' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '(' || c == '[') {
+                start++;
+            } else {
+                break;
+            }
+        }
+        while (end > start) {
+            char c = s.charAt(end - 1);
+            if (c == ' ' || c == '"' || c == '\'' || c == '`' || c == '>' || c == ')' || c == ']' || c == ',' || c == ';') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return s.substring(start, end);
+    }
+
+    /**
+     * Validates an already-sanitized (or raw) stream URL and returns null if valid,
+     * or a concise human-readable rejection reason for diagnostic logging.
+     */
+    public static @Nullable String getStreamUrlRejectionReason(@Nullable String raw) {
+        String sanitized = sanitizeStreamUrl(raw);
+        if (sanitized.isEmpty()) {
+            return "URL is empty";
+        }
+        if (sanitized.length() > MAX_URL_LENGTH) {
+            return "URL exceeds max length (" + sanitized.length() + " > " + MAX_URL_LENGTH + ")";
+        }
+        if (sanitized.indexOf(' ') >= 0) {
+            return "URL contains unencoded spaces";
+        }
+
+        String lower = sanitized.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return "URL must start with http:// or https://";
+        }
+
+        try {
+            URI uri = URI.create(sanitized);
+            String host = uri.getHost();
+            if (host != null && !host.isEmpty()) {
+                return null;
+            }
+            // Fallback for valid URLs whose host contains an underscore (Java URI.getHost() returns null for RFC-2396 underscores)
+            URL parsed = new URL(sanitized);
+            String urlHost = parsed.getHost();
+            if (urlHost != null && !urlHost.isEmpty()) {
+                return null;
+            }
+            return "URL has no host";
+        } catch (Exception e) {
+            try {
+                URL parsed = new URL(sanitized);
+                String protocol = parsed.getProtocol();
+                String urlHost = parsed.getHost();
+                if (("http".equalsIgnoreCase(protocol) || "https".equalsIgnoreCase(protocol))
+                        && urlHost != null && !urlHost.isEmpty()) {
+                    return null;
+                }
+            } catch (Exception ignored) {
+                // Fall through to report original URI error
+            }
+            return "Malformed URL (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")";
+        }
+    }
+
+    public static boolean isValidStreamUrl(String raw) {
+        return getStreamUrlRejectionReason(raw) == null;
+    }
+
+    /**
+     * Produces a canonical comparison key for deduplicating stream URLs in Recents:
+     * - Sanitizes via {@link #sanitizeStreamUrl(String)}
+     * - Lowercases scheme and host (and strips default :80 / :443 port)
+     * - Preserves case sensitivity in path, query, and fragment (Icecast/Shoutcast mount points can be case-sensitive)
+     * - Ignores trailing '/' differences on the path (including root '/')
+     */
+    public static String canonicalRecentKey(@Nullable String raw) {
+        String sanitized = sanitizeStreamUrl(raw);
+        if (sanitized.isEmpty()) return "";
+        int schemeEnd = sanitized.indexOf("://");
+        if (schemeEnd <= 0) return sanitized;
+
+        String scheme = sanitized.substring(0, schemeEnd).toLowerCase(Locale.ROOT);
+        String rest = sanitized.substring(schemeEnd + 3);
+
+        int authEnd = rest.length();
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+        }
+
+        String authority = rest.substring(0, authEnd);
+        String tail = rest.substring(authEnd);
+
+        int atIdx = authority.lastIndexOf('@');
+        String userInfo = atIdx >= 0 ? authority.substring(0, atIdx + 1) : "";
+        String hostPort = (atIdx >= 0 ? authority.substring(atIdx + 1) : authority).toLowerCase(Locale.ROOT);
+        if ("http".equals(scheme) && hostPort.endsWith(":80")) {
+            hostPort = hostPort.substring(0, hostPort.length() - 3);
+        } else if ("https".equals(scheme) && hostPort.endsWith(":443")) {
+            hostPort = hostPort.substring(0, hostPort.length() - 4);
+        } else if (hostPort.endsWith(":")) {
+            hostPort = hostPort.substring(0, hostPort.length() - 1);
+        }
+
+        int qfIdx = tail.length();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c == '?' || c == '#') {
+                qfIdx = i;
+                break;
+            }
+        }
+        String path = tail.substring(0, qfIdx);
+        String queryAndFrag = tail.substring(qfIdx);
+        while (path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+
+        return scheme + "://" + userInfo + hostPort + path + queryAndFrag;
+    }
+
+    public static boolean isSameStreamUrl(@Nullable String a, @Nullable String b) {
+        String keyA = canonicalRecentKey(a);
+        if (keyA.isEmpty()) return false;
+        return keyA.equals(canonicalRecentKey(b));
     }
 
     // ==================== SERVER TICK ====================
@@ -167,6 +356,12 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     public static void serverTick(Level level, BlockPos pos, BlockState state, PortableRadioBlockEntity radio) {
         boolean dirty = false;
         boolean stateChanged = false;
+
+        if (radio.pendingCleanupSave) {
+            radio.pendingCleanupSave = false;
+            dirty = true;
+            stateChanged = true;
+        }
 
         // 1. Pull energy from inserted battery into internal 4000 FE buffer
         if (radio.pullFromBattery()) {
@@ -271,11 +466,16 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
 
     public void handlePlayAction(String rawUrl) {
         if (level == null || level.isClientSide) return;
-        String trimmed = rawUrl != null ? rawUrl.trim() : "";
-        if (!isValidStreamUrl(trimmed)) return;
+        String sanitized = sanitizeStreamUrl(rawUrl);
+        String rejectReason = getStreamUrlRejectionReason(sanitized);
+        if (rejectReason != null) {
+            LOGGER.warn("[PortableRadio] Rejected URL at {} (not saved to Recents): raw='{}' sanitized='{}' reason={}",
+                    worldPosition, rawUrl, sanitized, rejectReason);
+            return;
+        }
 
-        this.streamUrl = trimmed;
-        addRecentUrl(trimmed);
+        this.streamUrl = sanitized;
+        addRecentUrl(sanitized);
         // Pull once immediately if a battery was just inserted before starting
         pullFromBattery();
         if (energyBuffer.getEnergyStored() > 0) {
@@ -287,6 +487,8 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         this.lowPowerLevel = computeLowPowerLevel();
         setChanged();
         syncToTrackingClients();
+        LOGGER.info("[PortableRadio] Accepted URL at {} and saved to Recents (recents={}, playing={}, energy={}/{}): {}",
+                worldPosition, recentUrls.size(), playing, energyBuffer.getEnergyStored(), MAX_ENERGY, sanitized);
     }
 
     public void handleStopAction() {
@@ -315,13 +517,77 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         syncToTrackingClients();
     }
 
-    private void addRecentUrl(String url) {
-        recentUrls.removeIf(u -> u.equals(url));
-        recentUrls.add(0, url);
-        while (recentUrls.size() > MAX_RECENT_URLS) {
-            recentUrls.remove(recentUrls.size() - 1);
+    public void handleDeleteRecentAction(String rawUrl) {
+        if (level == null || level.isClientSide) return;
+        String targetKey = canonicalRecentKey(rawUrl);
+        if (targetKey.isEmpty()) return;
+
+        int removedIdx = -1;
+        for (int i = 0; i < recentUrls.size(); i++) {
+            if (targetKey.equals(canonicalRecentKey(recentUrls.get(i)))) {
+                removedIdx = i;
+                break;
+            }
         }
+        if (removedIdx < 0) return;
+
+        recentUrls.removeIf(u -> targetKey.equals(canonicalRecentKey(u)));
+
+        if (recentUrls.isEmpty()) {
+            this.activeRecentIndex = -1;
+        } else {
+            int matchedActive = findRecentIndex(this.streamUrl);
+            if (matchedActive >= 0) {
+                this.activeRecentIndex = matchedActive;
+            } else {
+                int shifted = this.activeRecentIndex > removedIdx ? this.activeRecentIndex - 1 : this.activeRecentIndex;
+                this.activeRecentIndex = Mth.clamp(shifted, 0, recentUrls.size() - 1);
+            }
+        }
+
+        setChanged();
+        syncToTrackingClients();
+        LOGGER.info("[PortableRadio] Deleted URL from Recents at {} (recents={}): {}",
+                worldPosition, recentUrls.size(), rawUrl);
+    }
+
+    private void addRecentUrl(String rawUrl) {
+        String sanitized = sanitizeStreamUrl(rawUrl);
+        if (sanitized.isEmpty()) return;
+        if (sanitized.length() > MAX_URL_LENGTH) {
+            sanitized = sanitized.substring(0, MAX_URL_LENGTH);
+        }
+        String incomingKey = canonicalRecentKey(sanitized);
+
+        List<String> cleaned = new ArrayList<>(MAX_RECENT_URLS);
+        Set<String> seenKeys = new HashSet<>();
+        cleaned.add(sanitized);
+        seenKeys.add(incomingKey);
+        for (String existing : recentUrls) {
+            String existingSanitized = sanitizeStreamUrl(existing);
+            if (existingSanitized.isEmpty()) continue;
+            if (existingSanitized.length() > MAX_URL_LENGTH) {
+                existingSanitized = existingSanitized.substring(0, MAX_URL_LENGTH);
+            }
+            if (seenKeys.add(canonicalRecentKey(existingSanitized))) {
+                cleaned.add(existingSanitized);
+                if (cleaned.size() >= MAX_RECENT_URLS) break;
+            }
+        }
+        recentUrls.clear();
+        recentUrls.addAll(cleaned);
         this.activeRecentIndex = 0;
+    }
+
+    private int findRecentIndex(@Nullable String url) {
+        String key = canonicalRecentKey(url);
+        if (key.isEmpty()) return -1;
+        for (int i = 0; i < recentUrls.size(); i++) {
+            if (key.equals(canonicalRecentKey(recentUrls.get(i)))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // ==================== IN-WORLD PHYSICAL KNOB & BUTTON ACTIONS ====================
@@ -332,7 +598,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     public InWorldPlayResult handleInWorldPlayClick() {
         if (level == null || level.isClientSide) return InWorldPlayResult.NO_URL;
 
-        String targetUrl = this.streamUrl != null ? this.streamUrl.trim() : "";
+        String targetUrl = sanitizeStreamUrl(this.streamUrl);
         if (!isValidStreamUrl(targetUrl)) {
             if (recentUrls.isEmpty()) {
                 return InWorldPlayResult.NO_URL;
@@ -346,7 +612,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
             this.streamUrl = targetUrl;
         } else {
             this.streamUrl = targetUrl;
-            int existingIdx = recentUrls.indexOf(targetUrl);
+            int existingIdx = findRecentIndex(targetUrl);
             if (existingIdx < 0) {
                 addRecentUrl(targetUrl);
             } else {
@@ -399,7 +665,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         }
         int current = this.activeRecentIndex;
         if (current < 0 || current >= recentUrls.size()) {
-            int matched = recentUrls.indexOf(this.streamUrl);
+            int matched = findRecentIndex(this.streamUrl);
             current = matched >= 0 ? matched : 0;
         }
         int nextIdx = Math.floorMod(current + step, recentUrls.size());
@@ -407,10 +673,12 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         String nextUrl = recentUrls.get(nextIdx);
         this.streamUrl = nextUrl;
 
-        pullFromBattery();
-        if (this.playing || energyBuffer.getEnergyStored() > 0) {
+        if (this.playing) {
+            pullFromBattery();
             if (energyBuffer.getEnergyStored() > 0) {
-                this.playing = true;
+                this.drainTickCounter = 0;
+            } else {
+                this.playing = false;
                 this.drainTickCounter = 0;
             }
         }
@@ -479,7 +747,7 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     }
 
     public void applyClientSync(String url, boolean isPlaying, boolean isMuted, float vol, int energy, int recentIndex, int lowPower, List<String> recent) {
-        this.streamUrl = url != null ? url : "";
+        this.streamUrl = url != null ? sanitizeStreamUrl(url) : "";
         this.playing = isPlaying;
         this.muted = isMuted;
         this.volume = Mth.clamp(vol, 0.0f, 1.0f);
@@ -487,9 +755,12 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         this.lowPowerLevel = Mth.clamp(lowPower, 0, 10);
         this.recentUrls.clear();
         if (recent != null) {
-            for (int i = 0; i < Math.min(MAX_RECENT_URLS, recent.size()); i++) {
-                String u = recent.get(i);
-                if (u != null && !u.isEmpty()) this.recentUrls.add(u);
+            Set<String> seenKeys = new HashSet<>();
+            for (int i = 0; i < recent.size() && this.recentUrls.size() < MAX_RECENT_URLS; i++) {
+                String u = sanitizeStreamUrl(recent.get(i));
+                if (!u.isEmpty() && seenKeys.add(canonicalRecentKey(u))) {
+                    this.recentUrls.add(u);
+                }
             }
         }
         this.activeRecentIndex = sanitizeRecentIndex(recentIndex);
@@ -498,9 +769,14 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
 
     private int sanitizeRecentIndex(int rawIndex) {
         if (recentUrls.isEmpty()) return -1;
+        if (rawIndex >= 0 && rawIndex < recentUrls.size()
+                && isSameStreamUrl(recentUrls.get(rawIndex), this.streamUrl)) {
+            return rawIndex;
+        }
+        int matched = findRecentIndex(this.streamUrl);
+        if (matched >= 0) return matched;
         if (rawIndex >= 0 && rawIndex < recentUrls.size()) return rawIndex;
-        int matched = recentUrls.indexOf(this.streamUrl);
-        return matched >= 0 ? matched : 0;
+        return 0;
     }
 
     // ==================== CLIENT AUDIO LIFECYCLE HOOKS ====================
@@ -566,7 +842,8 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
     @Override
     protected void loadAdditional(@NotNull CompoundTag tag, @NotNull HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        streamUrl = tag.getString("StreamUrl");
+        String rawStreamUrl = tag.getString("StreamUrl");
+        streamUrl = sanitizeStreamUrl(rawStreamUrl);
         if (streamUrl.length() > MAX_URL_LENGTH) streamUrl = streamUrl.substring(0, MAX_URL_LENGTH);
         playing = tag.getBoolean("Playing");
         muted = tag.getBoolean("Muted");
@@ -578,15 +855,38 @@ public class PortableRadioBlockEntity extends BlockEntity implements MenuProvide
         }
 
         recentUrls.clear();
+        boolean cleanedLegacyRecents = !streamUrl.equals(rawStreamUrl);
         if (tag.contains("RecentUrls", Tag.TAG_LIST)) {
             ListTag list = tag.getList("RecentUrls", Tag.TAG_STRING);
-            for (int i = 0; i < Math.min(MAX_RECENT_URLS, list.size()); i++) {
-                String s = list.getString(i);
-                if (!s.isEmpty()) recentUrls.add(s);
+            Set<String> seenKeys = new HashSet<>();
+            for (int i = 0; i < list.size(); i++) {
+                String raw = list.getString(i);
+                String sanitized = sanitizeStreamUrl(raw);
+                if (sanitized.isEmpty()) {
+                    if (!raw.isEmpty()) cleanedLegacyRecents = true;
+                    continue;
+                }
+                if (sanitized.length() > MAX_URL_LENGTH) {
+                    sanitized = sanitized.substring(0, MAX_URL_LENGTH);
+                }
+                String key = canonicalRecentKey(sanitized);
+                if (seenKeys.add(key)) {
+                    if (recentUrls.size() < MAX_RECENT_URLS) {
+                        recentUrls.add(sanitized);
+                    } else {
+                        cleanedLegacyRecents = true;
+                    }
+                    if (!sanitized.equals(raw)) {
+                        cleanedLegacyRecents = true;
+                    }
+                } else {
+                    cleanedLegacyRecents = true;
+                }
             }
         }
         int loadedIdx = tag.contains("ActiveRecentIndex") ? tag.getInt("ActiveRecentIndex") : -1;
         this.activeRecentIndex = sanitizeRecentIndex(loadedIdx);
+        this.pendingCleanupSave = cleanedLegacyRecents || this.activeRecentIndex != loadedIdx;
         this.lowPowerLevel = tag.contains("LowPowerLevel") ? Mth.clamp(tag.getByte("LowPowerLevel") & 0xFF, 0, 10) : 0;
     }
 

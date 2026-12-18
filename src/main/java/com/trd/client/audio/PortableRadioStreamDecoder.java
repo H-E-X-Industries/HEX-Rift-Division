@@ -1,5 +1,6 @@
 package com.trd.client.audio;
 
+import com.trd.block.entity.industrial.radio.PortableRadioBlockEntity;
 import javazoom.jl.decoder.Bitstream;
 import javazoom.jl.decoder.Decoder;
 import javazoom.jl.decoder.Header;
@@ -9,6 +10,8 @@ import org.lwjgl.stb.STBVorbis;
 import org.lwjgl.stb.STBVorbisInfo;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -17,7 +20,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -31,16 +33,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Supports:
  * - HTTP/HTTPS only (safe redirect following, blocks file:// and non-HTTP schemes)
  * - Playlist resolution: .m3u, .m3u8, .pls
- * - Audio codecs: MP3 (JLayer), OGG Vorbis (LWJGL STBVorbis push-mode), WAV (PCM 8/16-bit)
+ * - Audio codecs: MP3 (JLayer), AAC / AAC+ ADTS (JAAD), OGG Vorbis (LWJGL STBVorbis push-mode), WAV (PCM 8/16-bit)
  * - Clean stereo-to-mono 16-bit downmix ((L + R) >> 1) for true OpenAL 3D spatialization
  */
 public final class PortableRadioStreamDecoder {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("TRD-PortableRadio");
 
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 12000;
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_PLAYLIST_DEPTH = 2;
     private static final int TARGET_CHUNK_MS = 100;
+    private static final String USER_AGENT = "Mozilla/5.0";
+
+    public static final class UnsupportedStreamCodecException extends IOException {
+        public UnsupportedStreamCodecException(String message) {
+            super(message);
+        }
+    }
 
     @FunctionalInterface
     public interface ChunkConsumer {
@@ -54,26 +65,17 @@ public final class PortableRadioStreamDecoder {
     private PortableRadioStreamDecoder() {}
 
     public static boolean isValidHttpUrl(String rawUrl) {
-        if (rawUrl == null) return false;
-        String trimmed = rawUrl.trim();
-        if (trimmed.isEmpty() || trimmed.length() > 512) return false;
-        try {
-            URI uri = URI.create(trimmed);
-            String scheme = uri.getScheme();
-            if (scheme == null) return false;
-            String lower = scheme.toLowerCase(Locale.ROOT);
-            if (!lower.equals("http") && !lower.equals("https")) return false;
-            return uri.getHost() != null && !uri.getHost().isEmpty();
-        } catch (Exception e) {
-            return false;
-        }
+        return PortableRadioBlockEntity.isValidStreamUrl(rawUrl);
     }
 
     public static void streamUrl(String initialUrl, AtomicBoolean running, ChunkConsumer consumer) throws Exception {
-        if (!isValidHttpUrl(initialUrl)) {
-            throw new IOException("Invalid or disallowed stream URL scheme");
+        String sanitized = PortableRadioBlockEntity.sanitizeStreamUrl(initialUrl);
+        String rejectReason = PortableRadioBlockEntity.getStreamUrlRejectionReason(sanitized);
+        if (rejectReason != null) {
+            LOGGER.warn("[PortableRadio] Invalid stream URL '{}': {}", initialUrl, rejectReason);
+            throw new IOException("Invalid stream URL: " + rejectReason);
         }
-        streamWithPlaylistResolution(initialUrl.trim(), 0, running, consumer);
+        streamWithPlaylistResolution(sanitized, 0, running, consumer);
     }
 
     private static void streamWithPlaylistResolution(
@@ -83,16 +85,25 @@ public final class PortableRadioStreamDecoder {
         HttpURLConnection conn = openSafeConnection(urlStr);
         try {
             String finalUrl = conn.getURL().toString();
+            int statusCode = conn.getResponseCode();
             String contentType = conn.getContentType();
             String ctLower = contentType != null ? contentType.toLowerCase(Locale.ROOT) : "";
             String urlLower = finalUrl.toLowerCase(Locale.ROOT);
+
+            LOGGER.info("[PortableRadio] Stream connected: HTTP {} | Content-Type='{}' | URL={}",
+                    statusCode, contentType != null ? contentType : "<none>", finalUrl);
 
             BufferedInputStream in = new BufferedInputStream(conn.getInputStream(), 32768);
             in.mark(64);
             byte[] header = new byte[16];
             int nRead = readFullyUpTo(in, header);
             in.reset();
-            if (nRead <= 0 || !running.get()) return;
+            if (nRead <= 0 || !running.get()) {
+                if (running.get()) {
+                    LOGGER.warn("[PortableRadio] Stream returned empty body (0 bytes): URL={}", finalUrl);
+                }
+                return;
+            }
 
             String magicAscii = new String(header, 0, Math.min(nRead, 12), StandardCharsets.ISO_8859_1);
             boolean looksLikePlaylist = isPlaylist(urlLower, ctLower, magicAscii);
@@ -102,40 +113,82 @@ public final class PortableRadioStreamDecoder {
                 in.close();
                 conn.disconnect();
                 if (nextUrl != null && isValidHttpUrl(nextUrl) && running.get()) {
+                    LOGGER.info("[PortableRadio] Resolved playlist entry (depth {}): {} -> {}", playlistDepth + 1, finalUrl, nextUrl);
                     streamWithPlaylistResolution(nextUrl, playlistDepth + 1, running, consumer);
+                } else {
+                    LOGGER.warn("[PortableRadio] Playlist contained no playable HTTP/HTTPS entries: URL={}", finalUrl);
+                    throw new IOException("Empty or unreadable playlist: " + finalUrl);
                 }
                 return;
             }
 
+            boolean looksLikeAdtsAac = nRead >= 2
+                    && (header[0] & 0xFF) == 0xFF
+                    && (header[1] & 0xF6) == 0xF0;
+            if (isUnsupportedCodec(ctLower)) {
+                LOGGER.warn("[PortableRadio] Unsupported audio codec/type '{}' at {} (supported: MP3, AAC/AAC+ ADTS, OGG Vorbis, WAV)",
+                        contentType, finalUrl);
+                throw new UnsupportedStreamCodecException("Unsupported audio format: " + contentType);
+            }
+            if (ctLower.startsWith("text/html") || ctLower.contains("application/json")) {
+                LOGGER.warn("[PortableRadio] Server returned non-audio Content-Type '{}' at {}", contentType, finalUrl);
+                throw new UnsupportedStreamCodecException("Non-audio response: " + contentType);
+            }
+
+            boolean explicitMp3 = ctLower.contains("audio/mpeg") || ctLower.contains("audio/mp3");
+            boolean isAacAdts = ctLower.contains("audio/aac")
+                    || ctLower.contains("audio/aacp")
+                    || ctLower.contains("audio/x-aac")
+                    || ctLower.contains("audio/vnd.dlna.adts")
+                    || urlLower.endsWith(".aac")
+                    || urlLower.contains(".aac?")
+                    || (looksLikeAdtsAac && !explicitMp3);
+
             if (magicAscii.startsWith("RIFF") || ctLower.contains("audio/wav") || ctLower.contains("audio/x-wav")
                     || ctLower.contains("audio/wave") || urlLower.endsWith(".wav")) {
+                LOGGER.info("[PortableRadio] Decoding WAV stream: {}", finalUrl);
                 decodeWav(in, running, consumer);
             } else if (magicAscii.startsWith("OggS") || ctLower.contains("ogg") || urlLower.endsWith(".ogg")
                     || urlLower.endsWith(".oga")) {
+                LOGGER.info("[PortableRadio] Decoding OGG Vorbis stream: {}", finalUrl);
                 decodeOggVorbis(in, running, consumer);
+            } else if (isAacAdts) {
+                LOGGER.info("[PortableRadio] Decoding AAC/ADTS stream via JAAD: {}", finalUrl);
+                decodeAacAdts(in, running, consumer);
             } else {
+                LOGGER.info("[PortableRadio] Decoding MP3 stream via JLayer: {}", finalUrl);
                 decodeMp3(in, running, consumer);
             }
         } finally {
             try {
                 conn.disconnect();
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                LOGGER.warn("[PortableRadio] Failed closing HTTP connection for {}: {}", urlStr, e.getMessage());
+            }
         }
+    }
+
+    private static boolean isUnsupportedCodec(String ctLower) {
+        return ctLower.contains("audio/mp4")
+                || ctLower.contains("audio/m4a")
+                || ctLower.contains("audio/flac")
+                || ctLower.contains("audio/opus");
     }
 
     private static HttpURLConnection openSafeConnection(String startUrl) throws IOException {
         String current = startUrl;
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
             if (!isValidHttpUrl(current)) {
+                LOGGER.warn("[PortableRadio] Blocked disallowed redirect/stream URL: {}", current);
                 throw new IOException("Disallowed redirect URL: " + current);
             }
-            URL url = URI.create(current).toURL();
+            URL url = new URL(current);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", "HEX-Rift-Division-PortableRadio/1.0");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
             conn.setRequestProperty("Icy-MetaData", "0");
             conn.setRequestProperty("Accept", "*/*");
             conn.connect();
@@ -148,15 +201,33 @@ public final class PortableRadioStreamDecoder {
                     || code == 308) {
                 String loc = conn.getHeaderField("Location");
                 conn.disconnect();
-                if (loc == null || loc.isEmpty()) {
-                    throw new IOException("Redirect without Location header");
+                if (loc == null || loc.trim().isEmpty()) {
+                    LOGGER.warn("[PortableRadio] HTTP {} redirect missing Location header at {}", code, current);
+                    throw new IOException("Redirect (HTTP " + code + ") without Location header");
                 }
-                current = URI.create(current).resolve(loc.trim()).toString();
+                if (redirects >= MAX_REDIRECTS) {
+                    LOGGER.warn("[PortableRadio] Exceeded max HTTP redirects ({}) at {}", MAX_REDIRECTS, current);
+                    throw new IOException("Too many HTTP redirects (> " + MAX_REDIRECTS + ")");
+                }
+                // new URL(base, location) cleanly resolves relative paths, host/port changes, and https <-> http switches
+                URL next = new URL(url, loc.trim());
+                String nextProtocol = next.getProtocol();
+                if (!"http".equalsIgnoreCase(nextProtocol) && !"https".equalsIgnoreCase(nextProtocol)) {
+                    LOGGER.warn("[PortableRadio] Blocked non-HTTP redirect protocol '{}' from {} -> {}", nextProtocol, current, next);
+                    throw new IOException("Disallowed redirect protocol: " + nextProtocol);
+                }
+                String nextUrl = next.toString();
+                LOGGER.info("[PortableRadio] Redirect {}/{} (HTTP {}): {} -> {}",
+                        redirects + 1, MAX_REDIRECTS, code, current, nextUrl);
+                current = nextUrl;
                 continue;
             }
             if (code >= 400) {
+                String ct = conn.getContentType();
                 conn.disconnect();
-                throw new IOException("HTTP error " + code);
+                LOGGER.warn("[PortableRadio] HTTP error {} | Content-Type='{}' | URL={}",
+                        code, ct != null ? ct : "<none>", current);
+                throw new IOException("HTTP error " + code + " (" + current + ")");
             }
             return conn;
         }
@@ -176,7 +247,7 @@ public final class PortableRadioStreamDecoder {
     }
 
     private static String parseFirstPlaylistEntry(InputStream in, String baseUrl) throws IOException {
-        URI baseUri = URI.create(baseUrl);
+        URL base = new URL(baseUrl);
         BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         String line;
         int linesRead = 0;
@@ -187,24 +258,23 @@ public final class PortableRadioStreamDecoder {
             if (trimmed.toLowerCase(Locale.ROOT).startsWith("file") && trimmed.contains("=")) {
                 int eq = trimmed.indexOf('=');
                 String candidate = trimmed.substring(eq + 1).trim();
-                String resolved = resolveSafeUrl(baseUri, candidate);
+                String resolved = resolveSafeUrl(base, candidate);
                 if (resolved != null) return resolved;
             } else if (!trimmed.startsWith("[") && !trimmed.contains("=")) {
-                String resolved = resolveSafeUrl(baseUri, trimmed);
+                String resolved = resolveSafeUrl(base, trimmed);
                 if (resolved != null) return resolved;
             }
         }
         return null;
     }
 
-    private static String resolveSafeUrl(URI baseUri, String candidate) {
+    private static String resolveSafeUrl(URL baseUrl, String candidate) {
         if (candidate == null || candidate.isEmpty()) return null;
         try {
-            String resolved = candidate.startsWith("http://") || candidate.startsWith("https://")
-                    ? candidate
-                    : baseUri.resolve(candidate).toString();
+            String resolved = new URL(baseUrl, candidate.trim()).toString();
             return isValidHttpUrl(resolved) ? resolved : null;
         } catch (Exception e) {
+            LOGGER.warn("[PortableRadio] Failed resolving playlist entry '{}' against '{}': {}", candidate, baseUrl, e.getMessage());
             return null;
         }
     }
@@ -283,10 +353,15 @@ public final class PortableRadioStreamDecoder {
                 System.arraycopy(accum, 0, flush, 0, accumPos);
                 consumer.accept(flush, currentRate);
             }
+        } catch (Exception ex) {
+            LOGGER.warn("[PortableRadio] JLayer MP3 decoder error: {}: {}", ex.getClass().getSimpleName(), ex.getMessage());
+            throw ex;
         } finally {
             try {
                 bitstream.close();
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                LOGGER.warn("[PortableRadio] Failed closing JLayer bitstream: {}", e.getMessage());
+            }
         }
     }
 
@@ -499,6 +574,259 @@ public final class PortableRadioStreamDecoder {
             }
             if (!consumer.accept(mono, sampleRate)) return;
         }
+    }
+
+    // ==================== AAC / AAC+ ADTS DECODER (JAAD) ====================
+
+    private static final int MAX_ADTS_RESYNC_BYTES = 65536;
+    private static final int MAX_CONSECUTIVE_AAC_ERRORS = 16;
+
+    private static void decodeAacAdts(BufferedInputStream in, AtomicBoolean running, ChunkConsumer consumer) throws Exception {
+        net.sourceforge.jaad.aac.Decoder aacDecoder = null;
+        net.sourceforge.jaad.aac.SampleBuffer sampleBuffer = new net.sourceforge.jaad.aac.SampleBuffer();
+        sampleBuffer.setBigEndian(false);
+
+        int currentAscKey = -1;
+        boolean synced = false;
+        boolean hasPrefetchedSync = false;
+        int prefetchedB1 = 0;
+        int resyncBytes = 0;
+        int consecutiveErrors = 0;
+
+        short[] accum = null;
+        int accumPos = 0;
+        int currentRate = 44100;
+
+        byte[] hdrTail = new byte[5];
+        byte[] crcSkip = new byte[2];
+
+        try {
+            while (running.get()) {
+                int b1;
+                boolean markActive = false;
+                if (hasPrefetchedSync) {
+                    hasPrefetchedSync = false;
+                    b1 = prefetchedB1;
+                } else {
+                    int b0 = in.read();
+                    while (b0 != 0xFF) {
+                        if (b0 < 0 || !running.get()) {
+                            flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+                            return;
+                        }
+                        synced = false;
+                        resyncBytes++;
+                        if (resyncBytes > MAX_ADTS_RESYNC_BYTES) {
+                            throw new IOException("Failed to find ADTS AAC sync header within " + MAX_ADTS_RESYNC_BYTES + " bytes");
+                        }
+                        b0 = in.read();
+                    }
+                    if (!running.get()) return;
+
+                    // Mark right after 0xFF so any false sync rewinds cleanly without losing overlapping 0xFF bytes
+                    in.mark(8200);
+                    markActive = true;
+                    b1 = in.read();
+                    if (b1 < 0) {
+                        flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+                        return;
+                    }
+                    if ((b1 & 0xF6) != 0xF0) {
+                        in.reset();
+                        synced = false;
+                        resyncBytes++;
+                        if (resyncBytes > MAX_ADTS_RESYNC_BYTES) {
+                            throw new IOException("Failed to find ADTS AAC sync header within " + MAX_ADTS_RESYNC_BYTES + " bytes");
+                        }
+                        continue;
+                    }
+                }
+
+                if (!readExactOrEof(in, hdrTail, 0, 5, running)) {
+                    flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+                    return;
+                }
+
+                boolean hasCrc = (b1 & 0x01) == 0;
+                int headerLen = hasCrc ? 9 : 7;
+                int profile = (hdrTail[0] >>> 6) & 0x03;
+                int sampleRateIdx = (hdrTail[0] >>> 2) & 0x0F;
+                int channelCfg = ((hdrTail[0] & 0x01) << 2) | ((hdrTail[1] >>> 6) & 0x03);
+                int frameLen = ((hdrTail[1] & 0x03) << 11)
+                        | ((hdrTail[2] & 0xFF) << 3)
+                        | ((hdrTail[3] >>> 5) & 0x07);
+                int payloadLen = frameLen - headerLen;
+
+                if (sampleRateIdx > 12 || payloadLen <= 0 || frameLen > 8191) {
+                    if (markActive) {
+                        in.reset();
+                    }
+                    synced = false;
+                    resyncBytes++;
+                    if (resyncBytes > MAX_ADTS_RESYNC_BYTES) {
+                        throw new IOException("Failed to find valid ADTS AAC frame within " + MAX_ADTS_RESYNC_BYTES + " bytes");
+                    }
+                    continue;
+                }
+
+                if (hasCrc && !readExactOrEof(in, crcSkip, 0, 2, running)) {
+                    flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+                    return;
+                }
+
+                byte[] payload = new byte[payloadLen];
+                if (!readExactOrEof(in, payload, 0, payloadLen, running)) {
+                    flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+                    return;
+                }
+
+                // On initial sync or after resync, confirm the next ADTS syncword immediately follows this frame
+                if (!synced) {
+                    int next0 = in.read();
+                    if (next0 >= 0) {
+                        int next1 = in.read();
+                        if (next0 != 0xFF || next1 < 0 || (next1 & 0xF6) != 0xF0) {
+                            if (markActive) {
+                                in.reset();
+                            }
+                            resyncBytes++;
+                            if (resyncBytes > MAX_ADTS_RESYNC_BYTES) {
+                                throw new IOException("Failed to verify ADTS AAC frame sync within " + MAX_ADTS_RESYNC_BYTES + " bytes");
+                            }
+                            continue;
+                        }
+                        hasPrefetchedSync = true;
+                        prefetchedB1 = next1;
+                    }
+                    synced = true;
+                    resyncBytes = 0;
+                }
+
+                if (!running.get()) return;
+
+                int audioObjectType = profile + 1;
+                byte asc0 = (byte) ((audioObjectType << 3) | ((sampleRateIdx >>> 1) & 0x07));
+                byte asc1 = (byte) (((sampleRateIdx & 0x01) << 7) | ((channelCfg & 0x0F) << 3));
+                int ascKey = ((asc0 & 0xFF) << 8) | (asc1 & 0xFF);
+
+                if (aacDecoder == null || ascKey != currentAscKey) {
+                    aacDecoder = new net.sourceforge.jaad.aac.Decoder(new byte[]{asc0, asc1});
+                    currentAscKey = ascKey;
+                    LOGGER.info("[PortableRadio] JAAD AAC decoder configured (AOT={}, sfIdx={}, chCfg={}, ASC=0x{})",
+                            audioObjectType, sampleRateIdx, channelCfg, String.format("%04X", ascKey));
+                }
+
+                try {
+                    aacDecoder.decodeFrame(payload, sampleBuffer);
+                    consecutiveErrors = 0;
+                } catch (net.sourceforge.jaad.aac.AACException aacEx) {
+                    consecutiveErrors++;
+                    LOGGER.warn("[PortableRadio] JAAD AAC frame decode error ({}/{}): {}",
+                            consecutiveErrors, MAX_CONSECUTIVE_AAC_ERRORS, aacEx.getMessage());
+                    if (consecutiveErrors >= MAX_CONSECUTIVE_AAC_ERRORS) {
+                        throw aacEx;
+                    }
+                    synced = false;
+                    hasPrefetchedSync = false;
+                    continue;
+                }
+
+                byte[] pcmBytes = sampleBuffer.getData();
+                int sampleRate = sampleBuffer.getSampleRate();
+                int channels = sampleBuffer.getChannels();
+                int bitsPerSample = sampleBuffer.getBitsPerSample();
+                if (bitsPerSample <= 0) bitsPerSample = 16;
+                boolean bigEndian = sampleBuffer.isBigEndian();
+
+                if (pcmBytes == null || pcmBytes.length == 0 || sampleRate <= 0 || channels < 1) {
+                    continue;
+                }
+
+                if (accum == null || sampleRate != currentRate) {
+                    if (accum != null && accumPos > 0) {
+                        short[] flush = new short[accumPos];
+                        System.arraycopy(accum, 0, flush, 0, accumPos);
+                        if (!consumer.accept(flush, currentRate)) return;
+                    }
+                    currentRate = sampleRate;
+                    int chunkSamples = Math.max(1024, (sampleRate * TARGET_CHUNK_MS) / 1000);
+                    accum = new short[chunkSamples];
+                    accumPos = 0;
+                }
+
+                int bytesPerSample = Math.max(1, bitsPerSample / 8);
+                int frameBytes = channels * bytesPerSample;
+                int frames = pcmBytes.length / frameBytes;
+
+                for (int i = 0; i < frames; i++) {
+                    int baseOff = i * frameBytes;
+                    short mono;
+                    if (bytesPerSample == 2) {
+                        if (channels == 1) {
+                            mono = readInt16(pcmBytes, baseOff, bigEndian);
+                        } else if (channels == 2) {
+                            int s0 = readInt16(pcmBytes, baseOff, bigEndian);
+                            int s1 = readInt16(pcmBytes, baseOff + 2, bigEndian);
+                            mono = (short) ((s0 + s1) >> 1);
+                        } else {
+                            int sum = 0;
+                            for (int ch = 0; ch < channels; ch++) {
+                                sum += readInt16(pcmBytes, baseOff + ch * 2, bigEndian);
+                            }
+                            mono = (short) (sum / channels);
+                        }
+                    } else {
+                        int sum = 0;
+                        for (int ch = 0; ch < channels; ch++) {
+                            sum += ((pcmBytes[baseOff + ch] & 0xFF) - 128) << 8;
+                        }
+                        mono = (short) (sum / channels);
+                    }
+
+                    accum[accumPos++] = mono;
+                    if (accumPos >= accum.length) {
+                        if (!consumer.accept(accum, currentRate)) return;
+                        accum = new short[accum.length];
+                        accumPos = 0;
+                    }
+                }
+            }
+
+            flushPcmChunk(accum, accumPos, currentRate, running, consumer);
+        } catch (Exception ex) {
+            if (!(ex instanceof InterruptedException)) {
+                LOGGER.warn("[PortableRadio] JAAD AAC/ADTS decoder error: {}: {}", ex.getClass().getSimpleName(), ex.getMessage());
+            }
+            throw ex;
+        }
+    }
+
+    private static void flushPcmChunk(
+            short[] accum, int accumPos, int sampleRate, AtomicBoolean running, ChunkConsumer consumer
+    ) throws InterruptedException {
+        if (running.get() && accum != null && accumPos > 0) {
+            short[] flush = new short[accumPos];
+            System.arraycopy(accum, 0, flush, 0, accumPos);
+            consumer.accept(flush, sampleRate);
+        }
+    }
+
+    private static boolean readExactOrEof(InputStream in, byte[] buf, int off, int len, AtomicBoolean running) throws IOException {
+        int read = 0;
+        while (read < len) {
+            if (!running.get()) return false;
+            int r = in.read(buf, off + read, len - read);
+            if (r < 0) return false;
+            read += r;
+        }
+        return true;
+    }
+
+    private static short readInt16(byte[] buf, int off, boolean bigEndian) {
+        if (bigEndian) {
+            return (short) ((buf[off] << 8) | (buf[off + 1] & 0xFF));
+        }
+        return (short) ((buf[off] & 0xFF) | (buf[off + 1] << 8));
     }
 
     private static void readExact(InputStream in, byte[] buf) throws IOException {

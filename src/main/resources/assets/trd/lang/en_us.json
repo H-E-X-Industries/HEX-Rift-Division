@@ -1184,5 +1184,8 @@
     "message.trd.portable_radio.playing": "Playing: %s",
     "message.trd.portable_radio.stopped": "Stopped",
     "message.trd.portable_radio.no_url": "No stream URL set",
-    "message.trd.portable_radio.no_power": "No power"
+    "message.trd.portable_radio.no_power": "No power",
+    "subtitles.trd.portable_radio.knob_click": "Radio dial clicks",
+    "subtitles.trd.portable_radio.button_play": "Radio play button clicks",
+    "subtitles.trd.portable_radio.button_stop": "Radio stop button clicks"
 }

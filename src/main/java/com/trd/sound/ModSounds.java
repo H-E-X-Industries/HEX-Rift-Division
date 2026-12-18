@@ -56,6 +56,10 @@ public class ModSounds {
      */
     public static final DeferredHolder<SoundEvent, SoundEvent> GRENADE_EXPLOSION = registerSoundEvents("grenade_explosion");
 
+    public static final DeferredHolder<SoundEvent, SoundEvent> PORTABLE_RADIO_KNOB_CLICK = registerSoundEvents("block.portable_radio.knob_click");
+    public static final DeferredHolder<SoundEvent, SoundEvent> PORTABLE_RADIO_BUTTON_PLAY = registerSoundEvents("block.portable_radio.button_play");
+    public static final DeferredHolder<SoundEvent, SoundEvent> PORTABLE_RADIO_BUTTON_STOP = registerSoundEvents("block.portable_radio.button_stop");
+
     private static DeferredHolder<SoundEvent, SoundEvent> registerSoundEvents(String name) {
         return SOUND_EVENTS.register(name, () -> SoundEvent.createVariableRangeEvent(ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, name)));
     }

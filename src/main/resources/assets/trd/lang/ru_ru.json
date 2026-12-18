@@ -1175,5 +1175,8 @@
     "message.trd.portable_radio.playing": "Воспроизведение: %s",
     "message.trd.portable_radio.stopped": "Остановлено",
     "message.trd.portable_radio.no_url": "URL потока не задан",
-    "message.trd.portable_radio.no_power": "Нет питания"
+    "message.trd.portable_radio.no_power": "Нет питания",
+    "subtitles.trd.portable_radio.knob_click": "Щелчок ручки радио",
+    "subtitles.trd.portable_radio.button_play": "Нажатие кнопки запуска радио",
+    "subtitles.trd.portable_radio.button_stop": "Нажатие кнопки остановки радио"
 }

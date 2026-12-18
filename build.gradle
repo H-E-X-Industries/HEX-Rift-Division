@@ -143,12 +143,19 @@ dependencies {
     compileOnly "mezz.jei:jei-1.21.1-neoforge-api:19.21.0.247"
     localRuntime "mezz.jei:jei-1.21.1-neoforge:19.21.0.247"
 
-    // 6. Pure-Java MP3 stream decoder for Portable Radio (bundled via Jar-in-Jar)
+    // 6. Pure-Java MP3 & AAC (ADTS) stream decoders for Portable Radio (bundled via Jar-in-Jar)
     implementation "javazoom:jlayer:1.0.1"
     additionalRuntimeClasspath "javazoom:jlayer:1.0.1"
     jarJar("javazoom:jlayer:1.0.1") {
         version {
             strictly '[1.0.1, 2.0.0)'
+        }
+    }
+    implementation "de.sfuhrm:jaad:0.8.7"
+    additionalRuntimeClasspath "de.sfuhrm:jaad:0.8.7"
+    jarJar("de.sfuhrm:jaad:0.8.7") {
+        version {
+            strictly '[0.8.7, 1.0.0)'
         }
     }
 
