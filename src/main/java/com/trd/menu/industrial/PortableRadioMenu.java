@@ -19,15 +19,15 @@ import org.jetbrains.annotations.NotNull;
 
 /**
  * Container menu for Portable Radio.
- * Exact slot coordinates matched pixel-for-pixel to textures/gui/radio_gui_tech.png (256x256):
- * - Slot 0 (Battery): (154, 90) inside 18x18 slot at (153, 89)
+ * Exact slot coordinates matched pixel-for-pixel to textures/gui/radio_gui.png (256x256):
+ * - Slot 0 (Battery): (150, 91) inside 18x18 slot at (149, 90)
  * - Player Main (9x3): (8 + col*18, 128 + row*18) inside 18x18 slots starting at (7, 127)
  * - Player Hotbar (9x1): (8 + col*18, 186) inside 18x18 slots starting at (7, 185)
  */
 public class PortableRadioMenu extends AbstractContainerMenu {
 
-    public static final int BATTERY_SLOT_X = 154;
-    public static final int BATTERY_SLOT_Y = 90;
+    public static final int BATTERY_SLOT_X = 150;
+    public static final int BATTERY_SLOT_Y = 91;
     public static final int PLAYER_INV_X = 8;
     public static final int PLAYER_INV_Y = 128;
     public static final int HOTBAR_Y = 186;

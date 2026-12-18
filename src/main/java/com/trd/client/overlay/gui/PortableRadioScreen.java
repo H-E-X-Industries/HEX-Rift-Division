@@ -27,29 +27,27 @@ import java.net.URI;
 import java.util.List;
 
 /**
- * Pixel-perfect GUI screen for the Portable Radio (textures/gui/radio_gui_tech.png, 256x256).
- * Every panel, slot, recessed window, and sprite coordinate is measured 1:1 from radio_gui_tech.png.
+ * Pixel-perfect GUI screen for the Portable Radio (textures/gui/radio_gui.png, 256x256).
+ * Every panel, slot, recessed window, and sprite coordinate is measured 1:1 from radio_gui.png.
  */
 public class PortableRadioScreen extends AbstractContainerScreen<PortableRadioMenu> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("TRD-PortableRadio");
 
     private static final ResourceLocation TEXTURE =
-            ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "textures/gui/radio_gui_tech.png");
+            ResourceLocation.fromNamespaceAndPath(MainRegistry.MOD_ID, "textures/gui/radio_gui.png");
 
     // Main GUI footprint (top radio+energy unit 0..111, 8px transparent gap 112..119, 9x4 player inventory 120..211)
     private static final int GUI_W = 176;
     private static final int GUI_H = 212;
 
-    // Top status LED sockets & 4x4 LED sprites
-    private static final int LED_LEFT_X = 110, LED_LEFT_Y = 12;
-    private static final int LED_RIGHT_X = 124, LED_RIGHT_Y = 12;
-    private static final int LED_SIZE = 4;
-    private static final int ATLAS_LED_RED_U = 209;
-    private static final int ATLAS_LED_OCHRE_U = 216;
-    private static final int ATLAS_LED_GREEN_U = 223;
-    private static final int ATLAS_LED_CYAN_U = 230;
-    private static final int ATLAS_LED_V = 70;
+    // Top status round furnace-style LEDs (6x6 baked dark-red sockets + single 6x6 lit green overlay)
+    private static final int LED_LEFT_X = 109, LED_LEFT_Y = 11;
+    private static final int LED_RIGHT_X = 123, LED_RIGHT_Y = 11;
+    private static final int LED_SIZE = 6;
+    private static final int ATLAS_LED_GREEN_U = 209;
+    private static final int ATLAS_LED_GREEN_V = 68;
+    private static final long LED_BLINK_PERIOD_MS = 350L;
 
     // URL input field inside recessed box (7..118, 20..33) framed by ochre corner brackets
     private static final int URL_HIT_X = 7, URL_HIT_Y = 20, URL_HIT_W = 112, URL_HIT_H = 14;
@@ -106,10 +104,10 @@ public class PortableRadioScreen extends AbstractContainerScreen<PortableRadioMe
     private static final int KNOB_W = 6, KNOB_H = 9, KNOB_Y = 94, KNOB_TRAVEL = VOL_TRACK_W - KNOB_W;
     private static final int ATLAS_KNOB_NORMAL_U = 182, ATLAS_KNOB_V = 158;
 
-    // Side Energy Module glass tube (outer 153..170, 6..81 -> inner 16x74 at 154, 7; single cyan-blue fill at 182, 4)
-    private static final int ENERGY_BOX_X = 153, ENERGY_BOX_Y = 6, ENERGY_BOX_W = 18, ENERGY_BOX_H = 76;
-    private static final int ENERGY_FILL_X = 154, ENERGY_FILL_Y = 7, ENERGY_FILL_W = 16, ENERGY_FILL_H = 74;
-    private static final int ATLAS_ENERGY_CYAN_U = 182, ATLAS_ENERGY_V = 4;
+    // Side Energy Module glass tube (outer 149..166, 36..89 -> inner 16x52 at 150, 37; cyan-blue fill at 181, 29)
+    private static final int ENERGY_BOX_X = 149, ENERGY_BOX_Y = 36, ENERGY_BOX_W = 18, ENERGY_BOX_H = 54;
+    private static final int ENERGY_FILL_X = 150, ENERGY_FILL_Y = 37, ENERGY_FILL_W = 16, ENERGY_FILL_H = 52;
+    private static final int ATLAS_ENERGY_CYAN_U = 181, ATLAS_ENERGY_V = 29;
 
     private static final float LOW_ENERGY_RATIO = 0.20f;
     private static final long CLICK_FLASH_MS = 140L;
@@ -220,11 +218,10 @@ public class PortableRadioScreen extends AbstractContainerScreen<PortableRadioMe
         // 1. Base GUI background with alpha transparency preserved (0..175, 0..211)
         gui.blit(TEXTURE, gx, gy, 0, 0, GUI_W, GUI_H, 256, 256);
 
-        // 2. Side Energy Module glass tube fill (bottom-up single cyan-blue fill; low-energy state shown on right top LED)
+        // 2. Side Energy Module glass tube fill (bottom-up 16x52 cyan-blue fill)
         int stored = menu.getEnergyStored();
         int max = menu.getMaxEnergy();
         float energyRatio = (max > 0) ? Mth.clamp(stored / (float) max, 0.0f, 1.0f) : 0.0f;
-        boolean lowPower = stored > 0 && energyRatio < LOW_ENERGY_RATIO;
         if (stored > 0 && max > 0) {
             int fillH = Math.max(1, Math.min(ENERGY_FILL_H, Math.round(ENERGY_FILL_H * energyRatio)));
             int yOff = ENERGY_FILL_H - fillH;
@@ -237,36 +234,31 @@ public class PortableRadioScreen extends AbstractContainerScreen<PortableRadioMe
             );
         }
 
-        // 3. Top status LEDs based on live playback / stream / power state
+        // 3. Top round status LEDs (baked dark-red sockets; single 6x6 green overlay when active)
+        long nowMs = System.currentTimeMillis();
         boolean playing = menu.isPlaying();
         float vol = getDisplayedVolume();
         boolean muted = menu.isMuted() || vol <= 0.001f;
         boolean hasError = PortableRadioAudioManager.getLastError(menu.getBlockPos()) != null;
         boolean audioActive = PortableRadioAudioManager.isBufferingOrPlaying(menu.getBlockPos());
 
-        // Left LED socket (110, 12): playback & stream link status (decoupled from battery/energy)
-        int leftLedU = -1;
-        if (hasError) {
-            leftLedU = ATLAS_LED_RED_U;
-        } else if (playing) {
-            if (!audioActive) {
-                // Slow blink ochre while connecting/buffering
-                if (((int) (animClockSec * 4.0f) & 1) == 0) {
-                    leftLedU = ATLAS_LED_OCHRE_U;
-                }
+        // Left LED (109, 11): Playback/Status — off/error shows baked dark-red; playing shows green; buffering blinks 350ms
+        boolean lightLeftLed = false;
+        if (playing && !hasError) {
+            if (audioActive) {
+                lightLeftLed = true;
             } else {
-                leftLedU = ATLAS_LED_CYAN_U;
+                lightLeftLed = ((nowMs / LED_BLINK_PERIOD_MS) & 1L) == 0L;
             }
         }
-        if (leftLedU >= 0) {
-            gui.blit(TEXTURE, gx + LED_LEFT_X, gy + LED_LEFT_Y, leftLedU, ATLAS_LED_V, LED_SIZE, LED_SIZE, 256, 256);
+        if (lightLeftLed) {
+            gui.blit(TEXTURE, gx + LED_LEFT_X, gy + LED_LEFT_Y, ATLAS_LED_GREEN_U, ATLAS_LED_GREEN_V, LED_SIZE, LED_SIZE, 256, 256);
         }
 
-        // Right LED socket (124, 12): dedicated battery energy indicator (green >=20%, ochre <20%, red empty)
-        int rightLedU = (stored <= 0) ? ATLAS_LED_RED_U : (lowPower ? ATLAS_LED_OCHRE_U : ATLAS_LED_GREEN_U);
-        gui.blit(TEXTURE, gx + LED_RIGHT_X, gy + LED_RIGHT_Y, rightLedU, ATLAS_LED_V, LED_SIZE, LED_SIZE, 256, 256);
-
-        long nowMs = System.currentTimeMillis();
+        // Right LED (123, 11): Energy/Power — 0 FE shows baked dark-red; >0 FE shows lit green
+        if (stored > 0) {
+            gui.blit(TEXTURE, gx + LED_RIGHT_X, gy + LED_RIGHT_Y, ATLAS_LED_GREEN_U, ATLAS_LED_GREEN_V, LED_SIZE, LED_SIZE, 256, 256);
+        }
 
         // 4. Enter (↵) button (2-state: dark idle / green ONLY while pressed or brief Enter-key flash — never on hover)
         if (pressingEnter && !isInRect(mouseX, mouseY, gx + ENTER_X, gy + ENTER_Y, ENTER_W, ENTER_H)) {
