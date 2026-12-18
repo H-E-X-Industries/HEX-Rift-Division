@@ -1,6 +1,7 @@
 package com.trd.block.basic.industrial.lighting;
 
 import com.trd.block.basic.ModBlocks;
+import com.trd.block.entity.industrial.lighting.LampLightManager;
 import com.trd.block.entity.industrial.lighting.LinearFixtureBlockEntity;
 import com.trd.block.entity.industrial.lighting.SocketBlockEntity;
 import net.minecraft.core.BlockPos;
@@ -30,12 +31,6 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.Map;
-import java.util.WeakHashMap;
-
 /**
  * Lightweight, invisible, non-colliding, replaceable air-light helper block placed by lit
  * {@link ElectricLampBlock} fixtures to extend room illumination beyond vanilla torch range.
@@ -47,10 +42,6 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
     public static final IntegerProperty LEVEL = IntegerProperty.create("level", 1, 15);
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     public static final int MAX_VERIFY_RADIUS = 14;
-
-    // Per-dimension reference table: lightPos -> (parentSocketPos -> requestedLightLevel)
-    private static final Map<ServerLevel, Map<BlockPos, Map<BlockPos, Integer>>> ACTIVE_OWNERS =
-            Collections.synchronizedMap(new WeakHashMap<>());
 
     public LampLightBlock(Properties properties) {
         super(properties);
@@ -147,12 +138,6 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
 
     // ==================== OWNER MANAGEMENT & ONE-SHOT ORPHAN SAFETY ====================
 
-    private static Map<BlockPos, Map<BlockPos, Integer>> getLevelMap(ServerLevel level) {
-        synchronized (ACTIVE_OWNERS) {
-            return ACTIVE_OWNERS.computeIfAbsent(level, k -> new HashMap<>());
-        }
-    }
-
     /**
      * One-shot safety check scheduled ONLY when an unowned light block encounters unloaded neighbor
      * chunks during orphan verification (never scheduled on healthy owned light blocks).
@@ -172,118 +157,24 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
     }
 
     /**
-     * Claims a helper light node on behalf of a lit fixture and places/updates the block ONLY when
-     * the existing block is not already a LampLightBlock with the exact target (or higher) light level.
+     * Claims a helper light node via the shared per-level {@link LampLightManager} ref-counted table.
      */
     public static boolean claimLightNode(ServerLevel level, BlockPos lightPos, BlockPos socketPos, int requestedLevel) {
-        if (!level.isLoaded(lightPos)) {
-            return false;
-        }
-
-        BlockState existing = level.getBlockState(lightPos);
-        if (!isSafeAirSlot(existing)) {
-            return false;
-        }
-
-        int clampedLevel = Math.max(1, Math.min(15, requestedLevel));
-        int bestLevel = clampedLevel;
-
-        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getLevelMap(level);
-        synchronized (levelMap) {
-            Map<BlockPos, Integer> owners = levelMap.get(lightPos);
-            if (owners == null) {
-                owners = new HashMap<>(2);
-                levelMap.put(lightPos.immutable(), owners);
-                owners.put(socketPos.immutable(), clampedLevel);
-            } else {
-                Integer prev = owners.get(socketPos);
-                if (prev == null || prev != clampedLevel) {
-                    owners.put(socketPos.immutable(), clampedLevel);
-                }
-                for (int lvl : owners.values()) {
-                    if (lvl > bestLevel) {
-                        bestLevel = lvl;
-                    }
-                }
-            }
-        }
-
-        // Short-circuit redundant setBlock on overlapping ovals so light engine & chunk mesher stay idle
-        if (existing.is(ModBlocks.LAMP_LIGHT.get())) {
-            int existingLevel = existing.getValue(LEVEL);
-            boolean expectedWater = existing.getFluidState().getType() == Fluids.WATER;
-            if (existingLevel == bestLevel && existing.getValue(WATERLOGGED) == expectedWater) {
-                return true;
-            }
-            level.setBlock(
-                    lightPos,
-                    existing.setValue(LEVEL, bestLevel).setValue(WATERLOGGED, expectedWater),
-                    Block.UPDATE_ALL
-            );
-            return true;
-        }
-
-        boolean waterlogged = existing.getFluidState().getType() == Fluids.WATER;
-        BlockState desired = ModBlocks.LAMP_LIGHT.get().defaultBlockState()
-                .setValue(LEVEL, bestLevel)
-                .setValue(WATERLOGGED, waterlogged);
-        level.setBlock(lightPos, desired, Block.UPDATE_ALL);
-        return true;
+        return LampLightManager.get(level).claimLightNode(lightPos, socketPos, requestedLevel);
     }
 
     /**
      * Re-registers ownership in memory (used on chunk/world load without forcing extra block updates).
      */
     public static void registerOwnerInMemory(ServerLevel level, BlockPos lightPos, BlockPos socketPos, int requestedLevel) {
-        int clampedLevel = Math.max(1, Math.min(15, requestedLevel));
-        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getLevelMap(level);
-        synchronized (levelMap) {
-            levelMap.computeIfAbsent(lightPos.immutable(), k -> new HashMap<>())
-                    .put(socketPos.immutable(), clampedLevel);
-        }
+        LampLightManager.get(level).registerOwnerInMemory(lightPos.asLong(), socketPos.asLong(), requestedLevel);
     }
 
     /**
-     * Releases a socket's claim on a helper light node and immediately removes the block if no
-     * other active lit lamp still illuminates that position.
+     * Releases a lamp's claim on a helper light node via {@link LampLightManager}.
      */
     public static void releaseLightNode(ServerLevel level, BlockPos lightPos, BlockPos socketPos, boolean removeBlockIfUnused) {
-        int remainingBestLevel = 0;
-
-        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getLevelMap(level);
-        synchronized (levelMap) {
-            Map<BlockPos, Integer> owners = levelMap.get(lightPos);
-            if (owners != null) {
-                owners.remove(socketPos);
-                if (owners.isEmpty()) {
-                    levelMap.remove(lightPos);
-                } else {
-                    for (int lvl : owners.values()) {
-                        if (lvl > remainingBestLevel) {
-                            remainingBestLevel = lvl;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!removeBlockIfUnused || !level.isLoaded(lightPos)) {
-            return;
-        }
-
-        BlockState current = level.getBlockState(lightPos);
-        if (!current.is(ModBlocks.LAMP_LIGHT.get())) {
-            return;
-        }
-
-        if (remainingBestLevel <= 0) {
-            BlockState restored = current.getValue(WATERLOGGED)
-                    ? Blocks.WATER.defaultBlockState()
-                    : Blocks.AIR.defaultBlockState();
-            level.setBlock(lightPos, restored, Block.UPDATE_ALL);
-        } else if (current.getValue(LEVEL) != remainingBestLevel) {
-            level.setBlock(lightPos, current.setValue(LEVEL, remainingBestLevel), Block.UPDATE_ALL);
-        }
+        LampLightManager.get(level).releaseLightNode(lightPos, socketPos, removeBlockIfUnused);
     }
 
     /**
@@ -295,42 +186,23 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
             return;
         }
 
-        int validBestLevel = 0;
-        boolean hasUnloadedOwner = false;
-
-        Map<BlockPos, Map<BlockPos, Integer>> levelMap = getLevelMap(level);
-        synchronized (levelMap) {
-            Map<BlockPos, Integer> owners = levelMap.get(lightPos);
-            if (owners != null) {
-                Iterator<Map.Entry<BlockPos, Integer>> it = owners.entrySet().iterator();
-                while (it.hasNext()) {
-                    Map.Entry<BlockPos, Integer> entry = it.next();
-                    BlockPos parentPos = entry.getKey();
-                    if (!level.isLoaded(parentPos)) {
-                        hasUnloadedOwner = true;
-                        validBestLevel = Math.max(validBestLevel, entry.getValue());
-                        continue;
-                    }
-                    if (isActiveLitParent(level, parentPos, lightPos)) {
-                        validBestLevel = Math.max(validBestLevel, entry.getValue());
-                    } else {
-                        it.remove();
-                    }
-                }
-                if (owners.isEmpty()) {
-                    levelMap.remove(lightPos);
-                }
-            }
+        LampLightManager manager = LampLightManager.get(level);
+        int ownedResult = manager.verifyOwnedLevel(lightPos, LampLightBlock::isActiveLitParent);
+        if (ownedResult < 0) {
+            // An unloaded lamp owns this block; preserve it without forcing chunk loads
+            return;
         }
+        int validBestLevel = ownedResult;
 
         // Fast loaded-chunk BlockEntity fallback if in-memory map had no entries (e.g. after world reload)
-        if (validBestLevel == 0 && !hasUnloadedOwner) {
+        if (validBestLevel == 0) {
             int minChunkX = SectionPos.blockToSectionCoord(lightPos.getX() - MAX_VERIFY_RADIUS);
             int maxChunkX = SectionPos.blockToSectionCoord(lightPos.getX() + MAX_VERIFY_RADIUS);
             int minChunkZ = SectionPos.blockToSectionCoord(lightPos.getZ() - MAX_VERIFY_RADIUS);
             int maxChunkZ = SectionPos.blockToSectionCoord(lightPos.getZ() + MAX_VERIFY_RADIUS);
 
             boolean allNeighborChunksLoaded = true;
+            long lightPosLong = lightPos.asLong();
             for (int cx = minChunkX; cx <= maxChunkX; cx++) {
                 for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
                     LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
@@ -345,8 +217,11 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
                                     && Math.abs(parentPos.getY() - lightPos.getY()) <= MAX_VERIFY_RADIUS
                                     && Math.abs(parentPos.getZ() - lightPos.getZ()) <= MAX_VERIFY_RADIUS
                                     && isActiveLitParent(level, parentPos, lightPos)) {
-                                int lvl = ((ElectricLampBlock) level.getBlockState(parentPos).getBlock()).getExtendedLightLevel();
-                                registerOwnerInMemory(level, lightPos, parentPos, lvl);
+                                int storedLvl = socketBE.getLightNodeLevel(lightPos);
+                                int lvl = storedLvl > 0
+                                        ? storedLvl
+                                        : ((ElectricLampBlock) level.getBlockState(parentPos).getBlock()).getExtendedLightLevel();
+                                manager.registerOwnerInMemory(lightPosLong, parentPos.asLong(), lvl);
                                 validBestLevel = Math.max(validBestLevel, lvl);
                             }
                         } else if (be instanceof LinearFixtureBlockEntity linearBE && linearBE.isMain()) {
@@ -355,8 +230,9 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
                                     && Math.abs(parentPos.getY() - lightPos.getY()) <= MAX_VERIFY_RADIUS
                                     && Math.abs(parentPos.getZ() - lightPos.getZ()) <= MAX_VERIFY_RADIUS
                                     && isActiveLitParent(level, parentPos, lightPos)) {
-                                int lvl = linearBE.getExtendedLightLevel();
-                                registerOwnerInMemory(level, lightPos, parentPos, lvl);
+                                int storedLvl = linearBE.getLightNodeLevel(lightPos);
+                                int lvl = storedLvl > 0 ? storedLvl : linearBE.getExtendedLightLevel();
+                                manager.registerOwnerInMemory(lightPosLong, parentPos.asLong(), lvl);
                                 validBestLevel = Math.max(validBestLevel, lvl);
                             }
                         }
@@ -371,16 +247,17 @@ public class LampLightBlock extends Block implements SimpleWaterloggedBlock {
             }
         }
 
-        if (validBestLevel <= 0 && !hasUnloadedOwner) {
-            BlockState restored = state.getValue(WATERLOGGED)
+        if (validBestLevel <= 0) {
+            boolean wasWater = state.getValue(WATERLOGGED);
+            BlockState restored = wasWater
                     ? Blocks.WATER.defaultBlockState()
                     : Blocks.AIR.defaultBlockState();
-            level.setBlock(lightPos, restored, Block.UPDATE_ALL);
+            level.setBlock(lightPos, restored, wasWater ? Block.UPDATE_ALL : LampLightManager.LIGHT_UPDATE_FLAGS);
             return;
         }
 
-        if (validBestLevel > 0 && state.getValue(LEVEL) != validBestLevel) {
-            level.setBlock(lightPos, state.setValue(LEVEL, validBestLevel), Block.UPDATE_ALL);
+        if (state.getValue(LEVEL) != validBestLevel) {
+            level.setBlock(lightPos, state.setValue(LEVEL, validBestLevel), LampLightManager.LIGHT_UPDATE_FLAGS);
         }
         // Healthy owned light block: never re-schedule recurring per-block verification ticks!
     }
