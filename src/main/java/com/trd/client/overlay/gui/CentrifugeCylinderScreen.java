@@ -64,6 +64,13 @@ public class CentrifugeCylinderScreen extends AbstractContainerScreen<Centrifuge
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                PROGRESS_X, PROGRESS_Y, PROGRESS_W, PROGRESS_H, "centrifuge_cylinder")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = this.leftPos;
         int y = this.topPos;

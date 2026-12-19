@@ -20,6 +20,13 @@ public class GUIElectricFurnace extends AbstractContainerScreen<ElectricFurnaceM
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                76, 51, 24, 6, "electric_furnace")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = this.leftPos;
         int y = this.topPos;

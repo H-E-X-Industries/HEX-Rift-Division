@@ -45,6 +45,13 @@ public class GUISmallSmelter extends AbstractContainerScreen<SmallSmelterMenu> {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                PROGRESS_X, PROGRESS_Y, PROGRESS_W, PROGRESS_H, "smelting")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = (this.width - this.imageWidth) / 2;
         int y = (this.height - this.imageHeight) / 2;

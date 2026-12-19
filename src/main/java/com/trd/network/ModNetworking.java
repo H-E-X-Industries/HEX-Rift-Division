@@ -78,6 +78,12 @@ public class ModNetworking {
         );
 
         registrar.playToServer(
+            com.trd.network.packet.industrial.conveyor.UpdateConveyorBufferFilterC2SPacket.TYPE,
+            com.trd.network.packet.industrial.conveyor.UpdateConveyorBufferFilterC2SPacket.STREAM_CODEC,
+            com.trd.network.packet.industrial.conveyor.UpdateConveyorBufferFilterC2SPacket::handle
+        );
+
+        registrar.playToServer(
             com.trd.network.packet.industrial.rotation.ScrollHandCrankPacket.TYPE,
             com.trd.network.packet.industrial.rotation.ScrollHandCrankPacket.STREAM_CODEC,
             com.trd.network.packet.industrial.rotation.ScrollHandCrankPacket::handle

@@ -47,6 +47,9 @@ public class GUIFluidIdentifier extends Screen {
     private static final int COLOR_INFO = 0xAEC6CF;
     private static final int COLOR_HAZARDOUS = 0xFFFF5555;
     private static final int COLOR_RADIOACTIVE = 0xFF55FF55;
+    // Список недавних жидкостей (было y+33) и сдвиг текста в поле поиска
+    private static final int RECENT_Y = 35;
+    private static final int SEARCH_TEXT_DX = 1;
 
     private boolean isDraggingScrollBar = false;
     private static final int SCROLLBAR_X = 123;      // ???????????????????????? leftPos
@@ -202,7 +205,7 @@ public class GUIFluidIdentifier extends Screen {
         if (this.font.width(fullText) > 60) {
             fullText = this.font.plainSubstrByWidth(fullText, 60, true);
         }
-        graphics.drawString(this.font, fullText, searchBox.getX(), searchBox.getY(), COLOR_INFO, false);
+        graphics.drawString(this.font, fullText, searchBox.getX() + SEARCH_TEXT_DX, searchBox.getY(), COLOR_INFO, true);
 
         if (recentTooltip != null) {
             graphics.renderTooltip(this.font, recentTooltip, mouseX, mouseY);
@@ -218,7 +221,7 @@ public class GUIFluidIdentifier extends Screen {
             if (fluidId == null || fluidId.isEmpty() || fluidId.equals("null")) continue;
 
             int drawX = x + 22 + ((i % 5) * 16);
-            int drawY = y + 33 + ((i / 5) * 17);
+            int drawY = y + RECENT_Y + ((i / 5) * 17);
 
             renderFluidDropIcon(graphics, fluidId, drawX, drawY);
 
@@ -416,7 +419,7 @@ public class GUIFluidIdentifier extends Screen {
 
         for (int i = 0; i < recentFluids.size(); i++) {
             int drawX = x + 22 + ((i % 5) * 16);
-            int drawY = y + 33 + ((i / 5) * 17);
+            int drawY = y + RECENT_Y + ((i / 5) * 17);
             if (mouseX >= drawX && mouseX < drawX + 16 && mouseY >= drawY && mouseY < drawY + 16) {
                 playClickSound();
                 selectFluid(recentFluids.get(i));

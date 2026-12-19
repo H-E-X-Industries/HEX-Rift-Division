@@ -330,6 +330,11 @@ public class ModCapabilities {
         );
         event.registerBlockEntity(
                 net.neoforged.neoforge.capabilities.Capabilities.ItemHandler.BLOCK,
+                com.trd.block.entity.ModBlockEntities.OPTIC_MICROSCOPE_BE.get(),
+                (be, side) -> be.getItemHandlerForSide(side)
+        );
+        event.registerBlockEntity(
+                net.neoforged.neoforge.capabilities.Capabilities.ItemHandler.BLOCK,
                 com.trd.block.entity.ModBlockEntities.MULTIBLOCK_PART.get(),
                 (be, side) -> {
                     if (be.getControllerPos() != null && be.getLevel() != null) {

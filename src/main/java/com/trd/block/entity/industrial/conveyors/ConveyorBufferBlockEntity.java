@@ -15,6 +15,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -32,8 +33,18 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
 
     public enum Mode { EXTRACTOR, INSERTER }
 
+    /** Вставщик: сетка 8×3. Извлекатель: сетка 4×3. */
+    public static final int INSERTER_SLOTS = 24;
+    public static final int EXTRACTOR_SLOTS = 12;
+    /** Фильтры извлекателя: 2×2 белый список + 2×2 чёрный список (фантомные слоты). */
+    public static final int LIST_SLOTS = 4;
+    public static final int WHITE_LIST_START = 0;
+    public static final int BLACK_LIST_START = 4;
+    public static final int TOTAL_FILTER_SLOTS = 8;
+
     private final Mode mode;
     private final ItemStackHandler inventory;
+    private final ItemStack[] filters = new ItemStack[TOTAL_FILTER_SLOTS];
 
     private int transferCooldown = 0;
     private static final int TRANSFER_INTERVAL = 20;
@@ -42,17 +53,66 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
     public ConveyorBufferBlockEntity(BlockPos pos, BlockState state, Mode mode) {
         super(ModBlockEntities.CONVEYOR_BUFFER_BE.get(), pos, state);
         this.mode = mode;
-        this.inventory = new ItemStackHandler(27) {
+        this.inventory = new ItemStackHandler(mode == Mode.EXTRACTOR ? EXTRACTOR_SLOTS : INSERTER_SLOTS) {
             @Override
             protected void onContentsChanged(int slot) {
                 setChanged();
             }
         };
+        for (int i = 0; i < filters.length; i++) filters[i] = ItemStack.EMPTY;
     }
 
     public Mode getMode() { return mode; }
     public IItemHandler getInventory() { return inventory; }
     public boolean isConnectedToMachine() { return connectedToMachine; }
+
+    public ItemStack getFilter(int index) {
+        return index >= 0 && index < filters.length ? filters[index] : ItemStack.EMPTY;
+    }
+
+    /** Фантомный фильтр: копия предмета из руки, предмет игрока не расходуется. */
+    public void setFilter(int index, ItemStack stack) {
+        if (index < 0 || index >= filters.length) return;
+        filters[index] = stack.isEmpty() ? ItemStack.EMPTY : stack.copyWithCount(1);
+        setChanged();
+        syncToClients();
+    }
+
+    public void clearFilter(int index) {
+        if (index < 0 || index >= filters.length || filters[index].isEmpty()) return;
+        filters[index] = ItemStack.EMPTY;
+        setChanged();
+        syncToClients();
+    }
+
+    private void syncToClients() {
+        if (level != null && !level.isClientSide) {
+            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 2);
+        }
+    }
+
+    private boolean listContains(int start, ItemStack stack) {
+        for (int i = 0; i < LIST_SLOTS; i++) {
+            ItemStack filter = filters[start + i];
+            if (!filter.isEmpty() && ItemStack.isSameItemSameComponents(filter, stack)) return true;
+        }
+        return false;
+    }
+
+    private boolean listHasAny(int start) {
+        for (int i = 0; i < LIST_SLOTS; i++) {
+            if (!filters[start + i].isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** Проходит ли предмет фильтры извлекателя (сравнение как у сортировщика: item + компоненты). */
+    public boolean isAllowedByFilters(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (listHasAny(WHITE_LIST_START) && !listContains(WHITE_LIST_START, stack)) return false;
+        if (listHasAny(BLACK_LIST_START) && listContains(BLACK_LIST_START, stack)) return false;
+        return true;
+    }
 
     public static void tick(Level level, BlockPos pos, BlockState state, ConveyorBufferBlockEntity be) {
         if (level.isClientSide) return;
@@ -107,7 +167,8 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
             int extracted = 0;
             for (int i = 0; i < machine.getSlots() && extracted == 0; i++) {
                 ItemStack sim = machine.extractItem(i, 3, true);
-                if (!sim.isEmpty() && ItemHandlerHelper.insertItem(inventory, sim, true).isEmpty()) {
+                if (!sim.isEmpty() && isAllowedByFilters(sim)
+                        && ItemHandlerHelper.insertItem(inventory, sim, true).isEmpty()) {
                     ItemStack actual = machine.extractItem(i, sim.getCount(), false);
                     if (!actual.isEmpty()) {
                         ItemStack rem = ItemHandlerHelper.insertItem(inventory, actual, false);
@@ -242,6 +303,9 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
     public void saveAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.put("Inventory", inventory.serializeNBT(registries));
+        ListTag filterList = new ListTag();
+        for (ItemStack filter : filters) filterList.add(filter.saveOptional(registries));
+        tag.put("Filters", filterList);
         tag.putBoolean("Connected", connectedToMachine);
         tag.putInt("Cooldown", transferCooldown);
     }
@@ -250,6 +314,23 @@ public class ConveyorBufferBlockEntity extends BlockEntity implements MenuProvid
     public void loadAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         inventory.deserializeNBT(registries, tag.getCompound("Inventory"));
+
+        // Старые миры: 27 слотов → новая сетка по режиму
+        int expected = mode == Mode.EXTRACTOR ? EXTRACTOR_SLOTS : INSERTER_SLOTS;
+        if (inventory.getSlots() != expected) {
+            ItemStack[] old = new ItemStack[Math.min(inventory.getSlots(), expected)];
+            for (int i = 0; i < old.length; i++) old[i] = inventory.getStackInSlot(i).copy();
+            inventory.setSize(expected);
+            for (int i = 0; i < old.length; i++) inventory.setStackInSlot(i, old[i]);
+        }
+
+        ListTag filterList = tag.getList("Filters", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        for (int i = 0; i < filters.length; i++) {
+            filters[i] = i < filterList.size()
+                    ? ItemStack.parseOptional(registries, filterList.getCompound(i))
+                    : ItemStack.EMPTY;
+        }
+
         connectedToMachine = tag.getBoolean("Connected");
         transferCooldown = tag.getInt("Cooldown");
     }

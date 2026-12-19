@@ -39,6 +39,17 @@ public class GUISmelter extends AbstractContainerScreen<SmelterMenu> {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                TOP_PROGRESS_X, TOP_PROGRESS_Y, PROGRESS_WIDTH, PROGRESS_HEIGHT,
+                "smelting", "casting", "alloying")) return true;
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                BOTTOM_PROGRESS_X, BOTTOM_PROGRESS_Y, PROGRESS_WIDTH, PROGRESS_HEIGHT,
+                "smelting", "casting", "alloying")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = (this.width - this.imageWidth) / 2;
         int y = (this.height - this.imageHeight) / 2;

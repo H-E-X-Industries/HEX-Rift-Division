@@ -48,6 +48,17 @@ public class VishelashivatelScreen extends AbstractContainerScreen<Vishelashivat
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                PROGRESS_1_X, PROGRESS_1_Y, PROGRESS_1_W, PROGRESS_1_H,
+                "ore_leacher", "chunk_process")) return true;
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                PROGRESS_2_X, PROGRESS_2_Y, PROGRESS_2_W, PROGRESS_2_H,
+                "ore_leacher", "chunk_process")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = (this.width - this.imageWidth) / 2;
         int y = (this.height - this.imageHeight) / 2;
@@ -123,7 +134,9 @@ public class VishelashivatelScreen extends AbstractContainerScreen<Vishelashivat
         if (isHovering(FLUID_X, FLUID_Y, FLUID_W, FLUID_H, mouseX, mouseY)) {
             renderFluidTooltip(gui, mouseX, mouseY);
         } else if (this.hoveredSlot != null && this.hoveredSlot.hasItem()
-                && this.hoveredSlot.getContainerSlot() == VishelashivatelBlockEntity.INPUT_SLOT) {
+                && this.hoveredSlot.getContainerSlot() >= VishelashivatelBlockEntity.INPUT_SLOT
+                && this.hoveredSlot.getContainerSlot() < VishelashivatelBlockEntity.INPUT_SLOT
+                        + VishelashivatelBlockEntity.INPUT_SLOTS) {
             renderInputRecipeTooltip(gui, mouseX, mouseY);
         } else {
             this.renderTooltip(gui, mouseX, mouseY);

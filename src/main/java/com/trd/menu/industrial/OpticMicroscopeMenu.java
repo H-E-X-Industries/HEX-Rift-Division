@@ -3,6 +3,7 @@ package com.trd.menu.industrial;
 import com.trd.block.basic.industrial.OpticMicroscopeBlock;
 import com.trd.block.entity.industrial.OpticMicroscopeBlockEntity;
 import com.trd.item.ModItems;
+import com.trd.item.industrial.fluids.FluidIdentifierItem;
 import com.trd.menu.ModMenuTypes;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.entity.player.Inventory;
@@ -14,10 +15,14 @@ import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.items.SlotItemHandler;
 
 public class OpticMicroscopeMenu extends AbstractContainerMenu {
+
+    public static final int MACHINE_SLOTS = 4;
 
     public final OpticMicroscopeBlockEntity blockEntity;
     private final ContainerData data;
@@ -32,35 +37,37 @@ public class OpticMicroscopeMenu extends AbstractContainerMenu {
         this.level = inv.player.level();
         addDataSlots(data);
 
-        // 0 — вход куска (63, 20)
-        this.addSlot(new SlotItemHandler(be.getItemHandler(), 0, 63, 20));
-        // 1 — выход куска (97, 20)
-        this.addSlot(new SlotItemHandler(be.getItemHandler(), 1, 97, 20) {
-            @Override
-            public boolean mayPlace(ItemStack stack) { return false; }
-        });
-        // 2 — вход пипетки (70, 52)
-        this.addSlot(new SlotItemHandler(be.getItemHandler(), 2, 70, 52) {
+        // 0 — кусок: вход и выход одновременно (80, 14)
+        this.addSlot(new SlotItemHandler(be.getItemHandler(), OpticMicroscopeBlockEntity.ITEM_SLOT, 80, 14));
+        // 1 — вход пипетки (48, 7)
+        this.addSlot(new SlotItemHandler(be.getItemHandler(), OpticMicroscopeBlockEntity.PIPETTE_IN_SLOT, 48, 7) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return stack.is(ModItems.PIPETTE.get());
             }
         });
-        // 3 — выход пипетки (52, 52)
-        this.addSlot(new SlotItemHandler(be.getItemHandler(), 3, 52, 52) {
+        // 2 — пустая пипетка (48, 26)
+        this.addSlot(new SlotItemHandler(be.getItemHandler(), OpticMicroscopeBlockEntity.PIPETTE_OUT_SLOT, 48, 26) {
             @Override
             public boolean mayPlace(ItemStack stack) { return false; }
         });
+        // 3 — жидкостный идентификатор (112, 41)
+        this.addSlot(new SlotItemHandler(be.getItemHandler(), OpticMicroscopeBlockEntity.IDENTIFIER_SLOT, 112, 41) {
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return stack.getItem() instanceof FluidIdentifierItem;
+            }
+        });
 
-        // Инвентарь игрока на 8-92
+        // Инвентарь игрока
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 92 + row * 18));
+                addSlot(new Slot(inv, col + row * 9 + 9, 8 + col * 18, 76 + row * 18));
             }
         }
-        // Hotbar (8, 150)
+        // Хотбар
         for (int col = 0; col < 9; col++) {
-            addSlot(new Slot(inv, col, 8 + col * 18, 150));
+            addSlot(new Slot(inv, col, 8 + col * 18, 134));
         }
     }
 
@@ -70,11 +77,18 @@ public class OpticMicroscopeMenu extends AbstractContainerMenu {
                 new SimpleContainerData(4));
     }
 
-    /** Текущее количество жидкости в буфере (синхронизируется через data-слоты). */
+    /** Фактический тип и количество жидкости в буфере (тип приходит в update-теге BE). */
     public FluidStack getFluid() {
-        int amount = data.get(2);
-        if (amount <= 0) return FluidStack.EMPTY;
-        return new FluidStack(com.trd.api.industiral.fluids.ModFluids.SULFURIC_ACID_SOURCE.get(), amount);
+        if (blockEntity != null) {
+            FluidStack fluid = blockEntity.fluidTank.getFluid();
+            if (!fluid.isEmpty()) return fluid;
+        }
+        return FluidStack.EMPTY;
+    }
+
+    /** Жидкость, выбранная идентификатором (для подсказки при пустом буфере). */
+    public Fluid getTargetFluid() {
+        return blockEntity != null ? blockEntity.getTargetFluid() : Fluids.EMPTY;
     }
 
     public int getCapacity() {
@@ -101,15 +115,20 @@ public class OpticMicroscopeMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
 
-        if (index < 4) {
+        if (index < MACHINE_SLOTS) {
             // Из машины в инвентарь игрока
-            if (!moveItemStackTo(stack, 4, 40, true)) return ItemStack.EMPTY;
+            if (!moveItemStackTo(stack, MACHINE_SLOTS, MACHINE_SLOTS + 36, true)) return ItemStack.EMPTY;
         } else {
             // Из инвентаря в машину
             if (stack.is(ModItems.PIPETTE.get())) {
-                if (!moveItemStackTo(stack, 2, 3, false)) return ItemStack.EMPTY;
-            } else if (stack.is(ModItems.CONGLOMERATE_CHUNK.get())) {
-                if (!moveItemStackTo(stack, 0, 1, false)) return ItemStack.EMPTY;
+                if (!moveItemStackTo(stack, OpticMicroscopeBlockEntity.PIPETTE_IN_SLOT,
+                        OpticMicroscopeBlockEntity.PIPETTE_IN_SLOT + 1, false)) return ItemStack.EMPTY;
+            } else if (stack.is(ModItems.FLUID_IDENTIFIER.get())) {
+                if (!moveItemStackTo(stack, OpticMicroscopeBlockEntity.IDENTIFIER_SLOT,
+                        OpticMicroscopeBlockEntity.IDENTIFIER_SLOT + 1, false)) return ItemStack.EMPTY;
+            } else if (stack.is(ModItems.CONGLOMERATE_CHUNK.get()) || stack.is(ModItems.OIL_ROCK_CHUNK.get())) {
+                if (!moveItemStackTo(stack, OpticMicroscopeBlockEntity.ITEM_SLOT,
+                        OpticMicroscopeBlockEntity.ITEM_SLOT + 1, false)) return ItemStack.EMPTY;
             } else {
                 return ItemStack.EMPTY;
             }

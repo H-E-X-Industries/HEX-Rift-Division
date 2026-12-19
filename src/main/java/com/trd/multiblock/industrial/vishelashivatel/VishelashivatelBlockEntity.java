@@ -57,10 +57,14 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
     public static final int IDENTIFIER_SLOT = 6;   // слот жидкостного идентификатора
     public static final int TOTAL_SLOTS = 7;
 
+    /** Подавляем побочные эффекты при чтении/миграции NBT. */
+    private boolean loadingFromNbt = false;
+
     /** Входной инвентарь: 0..2 — входы, 3..5 — выходы, 6 — идентификатор. */
     private final ItemStackHandler inventory = new ItemStackHandler(TOTAL_SLOTS) {
         @Override
         protected void onContentsChanged(int slot) {
+            if (loadingFromNbt) return;
             setChanged();
             if (level != null && !level.isClientSide) {
                 level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
@@ -564,7 +568,30 @@ public class VishelashivatelBlockEntity extends com.trd.block.entity.industrial.
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         if (tag.contains("Inventory")) {
-            inventory.deserializeNBT(registries, tag.getCompound("Inventory"));
+            loadingFromNbt = true;
+            try {
+                CompoundTag invTag = tag.getCompound("Inventory");
+                // deserializeNBT берёт размер из NBT — старый тег сжимает хендлер до 5 слотов.
+                inventory.deserializeNBT(registries, invTag);
+                if (inventory.getSlots() < TOTAL_SLOTS) {
+                    // Миграция: 0 — вход, 1..3 — выходы, 4 — идентификатор
+                    ItemStack[] old = new ItemStack[inventory.getSlots()];
+                    for (int i = 0; i < old.length; i++) {
+                        old[i] = inventory.getStackInSlot(i).copy();
+                    }
+                    inventory.setSize(TOTAL_SLOTS);
+                    inventory.setStackInSlot(INPUT_SLOT, old[0]);
+                    for (int i = 1; i <= OUTPUT_SLOTS && i < old.length; i++) {
+                        inventory.setStackInSlot(FIRST_OUTPUT_SLOT + (i - 1), old[i]);
+                    }
+                    int oldIdentifierSlot = 4;
+                    if (old.length > oldIdentifierSlot) {
+                        inventory.setStackInSlot(IDENTIFIER_SLOT, old[oldIdentifierSlot]);
+                    }
+                }
+            } finally {
+                loadingFromNbt = false;
+            }
         }
         if (tag.contains("FluidTank")) {
             fluidTank.readFromNBT(registries, tag.getCompound("FluidTank"));
