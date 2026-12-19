@@ -29,6 +29,13 @@ public class CoccerOvenScreen extends AbstractContainerScreen<CoccerOvenMenu> {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                80, 27, 16, 3, "coking_oven", "chunk_roast")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
         int x = (this.width - this.imageWidth) / 2;
         int y = (this.height - this.imageHeight) / 2;

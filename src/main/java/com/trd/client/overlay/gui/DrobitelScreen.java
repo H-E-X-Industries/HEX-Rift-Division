@@ -23,6 +23,13 @@ public class DrobitelScreen extends AbstractContainerScreen<DrobitelMenu> {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (JeiBarClick.handle(mouseX, mouseY, button, this.leftPos, this.topPos,
+                62, 53, 52, 6, "ore_crusher", "conglomerate_drobitel")) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
         int x = (this.width - this.imageWidth) / 2;
         int y = (this.height - this.imageHeight) / 2;

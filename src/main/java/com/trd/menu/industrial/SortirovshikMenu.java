@@ -65,14 +65,14 @@ public class SortirovshikMenu extends AbstractContainerMenu {
     private void addPlayerInventory(Inventory playerInventory) {
         for (int i = 0; i < 3; ++i) {
             for (int l = 0; l < 9; ++l) {
-                this.addSlot(new Slot(playerInventory, l + i * 9 + 9, 12 + l * 18, 89 + i * 18));
+                this.addSlot(new Slot(playerInventory, l + i * 9 + 9, 13 + l * 18, 90 + i * 18));
             }
         }
     }
 
     private void addPlayerHotbar(Inventory playerInventory) {
         for (int i = 0; i < 9; ++i) {
-            this.addSlot(new Slot(playerInventory, i, 12 + i * 18, 147));
+            this.addSlot(new Slot(playerInventory, i, 13 + i * 18, 148));
         }
     }
 }

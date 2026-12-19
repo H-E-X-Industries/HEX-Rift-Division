@@ -47,6 +47,7 @@ import mezz.jei.api.registration.IRecipeCatalystRegistration;
 import mezz.jei.api.registration.IRecipeCategoryRegistration;
 import mezz.jei.api.registration.IRecipeRegistration;
 import mezz.jei.api.registration.ISubtypeRegistration;
+import mezz.jei.api.runtime.IJeiRuntime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.component.DataComponents;
@@ -161,7 +162,7 @@ public class trdJeiPlugin implements IModPlugin {
     public record CentrifugeCylinderWrapper(CentrifugeCylinderRecipe recipe) {}
     public record ForgingWrapper(ItemStack hotIngot, ItemStack hammer, ItemStack hotPlate, ItemStack hammerDamaged, Metal metal, int requiredTemp) {}
     public record FluidContainerWrapper(ItemStack input, ItemStack output, boolean fill) {}
-    public record OpticMicroscopeWrapper() {}
+    public record OpticMicroscopeWrapper(Fluid fluid, boolean oilRock) {}
 
     /**
      * Переработка куска фракции в выщелащивателе.
@@ -206,6 +207,33 @@ public class trdJeiPlugin implements IModPlugin {
     @Override
     public ResourceLocation getPluginUid() {
         return UID;
+    }
+
+    private static IJeiRuntime jeiRuntime;
+
+    @Override
+    public void onRuntimeAvailable(IJeiRuntime runtime) {
+        jeiRuntime = runtime;
+        com.trd.client.overlay.gui.JeiBarClick.setAvailable(true);
+    }
+
+    @Override
+    public void onRuntimeUnavailable() {
+        jeiRuntime = null;
+        com.trd.client.overlay.gui.JeiBarClick.setAvailable(false);
+    }
+
+    /** Открыть вкладки JEI по UID категорий (вызывается из GUI машин кликом по прогрессбару). */
+    public static boolean showCategories(ResourceLocation... uids) {
+        if (jeiRuntime == null) return false;
+        List<RecipeType<?>> types = new ArrayList<>();
+        for (ResourceLocation uid : uids) {
+            jeiRuntime.getJeiHelpers().getRecipeType(uid).ifPresent(types::add);
+        }
+        if (types.isEmpty()) return false;
+        // JEI сам запоминает текущий экран и возвращает его по Escape
+        jeiRuntime.getRecipesGui().showTypes(types);
+        return true;
     }
 
     @Override
@@ -479,7 +507,9 @@ public class trdJeiPlugin implements IModPlugin {
         registration.addRecipes(FLUID_CONTAINER_TYPE, fluidContainerRecipes);
 
         // === ОПТИЧЕСКИЙ МИКРОСКОП (анализ конгломерата) ===
-        registration.addRecipes(OPTIC_MICROSCOPE_TYPE, List.of(new OpticMicroscopeWrapper()));
+        registration.addRecipes(OPTIC_MICROSCOPE_TYPE, List.of(
+                new OpticMicroscopeWrapper(ModFluids.SULFURIC_ACID_SOURCE.get(), false),
+                new OpticMicroscopeWrapper(ModFluids.HYDROGEN_PEROXIDE_SOURCE.get(), true)));
         registerChunkProcessing(registration);
     }
 
@@ -1444,23 +1474,28 @@ public class trdJeiPlugin implements IModPlugin {
 
         @Override
         public void setRecipe(IRecipeLayoutBuilder builder, OpticMicroscopeWrapper recipe, IFocusGroup focuses) {
-            ItemStack focusChunk = findFocusedConglomerate(focuses);
-            boolean hasFocus = !focusChunk.isEmpty();
-
             ItemStack unanalyzed;
-            if (hasFocus) {
-                unanalyzed = focusChunk.copy();
-                CustomData.update(DataComponents.CUSTOM_DATA, unanalyzed, tag -> tag.putBoolean("Analyzed", false));
+            ItemStack analyzed;
+            if (recipe.oilRock()) {
+                unanalyzed = new ItemStack(ModItems.OIL_ROCK_CHUNK.get());
+                analyzed = unanalyzed.copy();
+                com.trd.item.nature.oil.OilRockChunkItem.setAnalyzed(analyzed);
             } else {
-                unanalyzed = buildRandomChunk();
+                ItemStack focusChunk = findFocusedConglomerate(focuses);
+                boolean hasFocus = !focusChunk.isEmpty();
+                if (hasFocus) {
+                    unanalyzed = focusChunk.copy();
+                    CustomData.update(DataComponents.CUSTOM_DATA, unanalyzed, tag -> tag.putBoolean("Analyzed", false));
+                } else {
+                    unanalyzed = buildRandomChunk();
+                }
+                analyzed = unanalyzed.copy();
+                ConglomerateItem.setAnalyzed(analyzed);
+                if (!hasFocus) {
+                    CustomData.update(DataComponents.CUSTOM_DATA, analyzed, tag -> tag.putBoolean(ConglomerateItem.TAG_EXAMPLE, true));
+                }
             }
-            ItemStack analyzed = unanalyzed.copy();
-            ConglomerateItem.setAnalyzed(analyzed);
-            if (!hasFocus) {
-                CustomData.update(DataComponents.CUSTOM_DATA, analyzed, tag -> tag.putBoolean(ConglomerateItem.TAG_EXAMPLE, true));
-            }
-            ItemStack filledPipette = FluidContainerItem.createFilled(ModItems.PIPETTE.get(),
-                    ModFluids.SULFURIC_ACID_SOURCE.get());
+            ItemStack filledPipette = FluidContainerItem.createFilled(ModItems.PIPETTE.get(), recipe.fluid());
 
             unanalyzed.setCount(1);
             analyzed.setCount(1);

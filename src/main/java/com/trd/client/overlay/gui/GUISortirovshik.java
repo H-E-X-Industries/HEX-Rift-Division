@@ -82,6 +82,17 @@ public class GUISortirovshik extends AbstractContainerScreen<SortirovshikMenu> {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         this.renderBackground(graphics, mouseX, mouseY, partialTick);
         super.render(graphics, mouseX, mouseY, partialTick);
+
+        // Подсветка фантомного слота фильтра — как у обычного слота
+        Integer filterIndex = hoveredFilterIndex(mouseX, mouseY);
+        if (filterIndex != null) {
+            int section = filterIndex / SortirovshikBlockEntity.FILTERS_PER_SECTION;
+            int i = filterIndex % SortirovshikBlockEntity.FILTERS_PER_SECTION;
+            int sx = this.leftPos + SECTION_ORIGINS[section][0] + SLOT_OFFSETS[i][0];
+            int sy = this.topPos + SECTION_ORIGINS[section][1] + SLOT_OFFSETS[i][1];
+            AbstractContainerScreen.renderSlotHighlight(graphics, sx, sy, 100, -2130706433);
+        }
+
         this.renderTooltip(graphics, mouseX, mouseY);
     }
 

@@ -25,6 +25,9 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
     private static final int LABEL_W = 94;
     private static final int LABEL_H = 16;
 
+    // Цвет текста как у GUI редстоун-радио (EditBox: 0xFFAEC6CF)
+    private static final int TEXT_COLOR = 0xFFAEC6CF;
+
     // --- Ползунок ---
     private static final int SLIDER_X     = 17;
     private static final int SLIDER_Y     = 28;
@@ -39,6 +42,8 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
 
     private boolean isDragging = false;
     private int localRpm;
+    /** Значение, отправленное серверу; до подтверждения не берём RPM из меню. */
+    private int pendingRpm = Integer.MIN_VALUE;
 
     public GUIMotorElectro(MotorElectroMenu menu, Inventory inv, Component title) {
         super(menu, inv, title);
@@ -52,6 +57,7 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
     protected void init() {
         super.init();
         localRpm = menu.getTargetRpm();
+        pendingRpm = Integer.MIN_VALUE;
     }
 
     @Override
@@ -66,7 +72,12 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
         RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
 
         if (!isDragging) {
-            localRpm = menu.getTargetRpm();
+            if (pendingRpm == Integer.MIN_VALUE) {
+                localRpm = menu.getTargetRpm();
+            } else if (menu.getTargetRpm() == pendingRpm) {
+                // Сервер подтвердил новое значение — снова слушаем меню
+                pendingRpm = Integer.MIN_VALUE;
+            }
         }
 
         int x = leftPos;
@@ -85,13 +96,14 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
         int textW = font.width(rpmText);
         int textX = x + LABEL_X + (LABEL_W - textW) / 2;
         int textY = y + LABEL_Y + (LABEL_H - 8) / 2;
-        graphics.drawString(font, rpmText, textX, textY, 0xFFE0E0E0, false);
+        graphics.drawString(font, rpmText, textX, textY, TEXT_COLOR, true);
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == 0 && isOverSlider(mouseX, mouseY)) {
             isDragging = true;
+            pendingRpm = Integer.MIN_VALUE;
             updateFromMouse(mouseX);
             return true;
         }
@@ -112,6 +124,8 @@ public class GUIMotorElectro extends AbstractContainerScreen<MotorElectroMenu> {
         if (isDragging && button == 0) {
             isDragging = false;
             updateFromMouse(mouseX);
+            // Держим выбранное значение на месте, пока сервер не подтвердит его
+            pendingRpm = localRpm;
             sendRpmPacket();
             return true;
         }

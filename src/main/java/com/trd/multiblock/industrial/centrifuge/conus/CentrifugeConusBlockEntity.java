@@ -148,6 +148,10 @@ public class CentrifugeConusBlockEntity extends BlockEntity implements MenuProvi
                     be.progress = 0;
                 }
                 changed = true;
+            } else if (be.progress > 0) {
+                // Без энергии прогресс не замирает, а сбрасывается
+                be.progress = 0;
+                changed = true;
             }
         }
 
