@@ -491,6 +491,7 @@
     "hud.trd.engine.steam": "Steam",
     "gui.trd.chemistry.empty": "Empty",
     "gui.trd.chemistry.time": "Time: %s sec",
+    "gui.trd.recipe_selector.no_recipe": "Немає рецепта",
     "gui.trd.chemistry.outputs": "Outputs:",
     "gui.trd.chemistry.inputs": "Inputs:",
     "hud.trd.leacher.arrow_in": "-->",

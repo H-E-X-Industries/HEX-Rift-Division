@@ -331,6 +331,7 @@
     "gui.trd.chemistry.inputs": "Inputs:",
     "gui.trd.chemistry.outputs": "Outputs:",
     "gui.trd.chemistry.time": "Time: %s sec",
+    "gui.trd.recipe_selector.no_recipe": "No recipe",
     "gui.trd.coccer_oven.bonus": "Speed bonus: +%s%%",
     "gui.trd.coccer_oven.empty_tank": "Empty",
     "gui.trd.coccer_oven.fluid_amount": "%s / %s mB",
