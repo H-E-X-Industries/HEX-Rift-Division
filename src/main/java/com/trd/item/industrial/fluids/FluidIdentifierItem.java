@@ -40,7 +40,17 @@ public class FluidIdentifierItem extends Item {
 
     @Override
     public boolean doesSneakBypassUse(ItemStack stack, LevelReader level, BlockPos pos, Player player) {
-        return level.getBlockState(pos).getBlock() instanceof FluidPipeBlock;
+        var block = level.getBlockState(pos).getBlock();
+        if (block instanceof FluidPipeBlock
+                || block instanceof com.trd.multiblock.industrial.compressor.CompressorBlock) {
+            return true;
+        }
+        if (level.getBlockEntity(pos) instanceof com.trd.multiblock.system.roles.IMultiblockPart part
+                && part.getControllerPos() != null) {
+            return level.getBlockState(part.getControllerPos()).getBlock()
+                    instanceof com.trd.multiblock.industrial.compressor.CompressorBlock;
+        }
+        return false;
     }
 
     @Override

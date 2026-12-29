@@ -269,6 +269,16 @@ public class ModDataComponents {
                     .build());
 
     // =========================================================
+    // ДАВЛЕНИЕ ЖИДКОСТИ В БАРАХ (DataComponentType на FluidStack)
+    // =========================================================
+
+    public static final Supplier<DataComponentType<Integer>> FLUID_PRESSURE = DATA_COMPONENTS.register("fluid_pressure",
+            () -> DataComponentType.<Integer>builder()
+                    .persistent(Codec.INT)
+                    .networkSynchronized(ByteBufCodecs.VAR_INT)
+                    .build());
+
+    // =========================================================
 
     public static void register(IEventBus eventBus) {
         DATA_COMPONENTS.register(eventBus);

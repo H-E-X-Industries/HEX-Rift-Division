@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "trd:block/compressor" },
+    "facing=east":  { "model": "trd:block/compressor", "y": 90 },
+    "facing=south": { "model": "trd:block/compressor", "y": 180 },
+    "facing=west":  { "model": "trd:block/compressor", "y": 270 }
+  }
+}

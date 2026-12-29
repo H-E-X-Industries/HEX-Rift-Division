@@ -72,6 +72,9 @@ public class FluidContainerItem extends Item {
             int temp = fluidTag.contains("Temperature") ? fluidTag.getInt("Temperature") : FluidInfoHelper.getTemperature(result);
             com.trd.api.industiral.fluids.system.FluidPropertyHelper.setProperties(result, corr, temp);
         }
+        if (fluidTag.contains("Pressure")) {
+            FluidInfoHelper.setPressure(result, fluidTag.getInt("Pressure"));
+        }
         return result;
     }
 
@@ -95,6 +98,10 @@ public class FluidContainerItem extends Item {
                 CompoundTag props = fluid.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
                 if (props.contains("Corrosivity")) fluidTag.putInt("Corrosivity", props.getInt("Corrosivity"));
                 if (props.contains("Temperature")) fluidTag.putInt("Temperature", props.getInt("Temperature"));
+            }
+            Integer pressure = fluid.get(ModDataComponents.FLUID_PRESSURE.get());
+            if (pressure != null) {
+                fluidTag.putInt("Pressure", pressure);
             }
             tag.put(TAG_FLUID, fluidTag);
         }

@@ -59,6 +59,12 @@ public class ModNetworking {
             com.trd.network.packet.industrial.fluids.UpdateBarrelModeC2SPacket::handle
         );
 
+        registrar.playToServer(
+            com.trd.network.packet.industrial.fluids.CompressorActionC2SPacket.TYPE,
+            com.trd.network.packet.industrial.fluids.CompressorActionC2SPacket.STREAM_CODEC,
+            com.trd.network.packet.industrial.fluids.CompressorActionC2SPacket::handle
+        );
+
         registrar.playToClient(
             com.trd.network.packet.industrial.conveyor.SyncConveyorNetworkPacket.TYPE,
             com.trd.network.packet.industrial.conveyor.SyncConveyorNetworkPacket.STREAM_CODEC,

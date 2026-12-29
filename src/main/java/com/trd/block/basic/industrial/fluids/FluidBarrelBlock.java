@@ -336,6 +336,14 @@ public class FluidBarrelBlock extends BaseEntityBlock {
             pTooltip.add(Component.translatable("tooltip.trd.fluid_barrel.fluid_amount", localizedName, amount, tier.getCapacity())
                     .withStyle(Style.EMPTY.withColor(TextColor.fromRgb(color))));
             if (hasFluid) {
+                Integer savedPressure = com.trd.api.industiral.fluids.system.FluidInfoHelper.parsePressureFromFluidTag(fluidTag);
+                if (savedPressure != null && savedPressure > 0) {
+                    ChatFormatting pColor = savedPressure >= 200 ? ChatFormatting.RED
+                            : (savedPressure >= 100 ? ChatFormatting.GOLD : ChatFormatting.AQUA);
+                    pTooltip.add(Component.translatable("tooltip.trd.fluid.pressure")
+                            .withStyle(ChatFormatting.GRAY)
+                            .append(Component.literal(savedPressure + " bar").withStyle(pColor)));
+                }
                 com.trd.api.capabilities.ModDataComponents.WellheadFluidData wellheadData =
                         com.trd.api.industiral.fluids.system.FluidInfoHelper.parseWellheadDataFromFluidTag(fluidTag);
                 if (wellheadData != null) {

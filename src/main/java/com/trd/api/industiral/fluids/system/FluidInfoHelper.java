@@ -48,6 +48,46 @@ public class FluidInfoHelper {
         return 0;
     }
 
+    /** Давление жидкости в барах (DataComponent FLUID_PRESSURE или базовое значение из BaseFluidType). */
+    public static int getPressure(FluidStack stack) {
+        if (stack == null || stack.isEmpty()) return 0;
+        Integer comp = stack.get(ModDataComponents.FLUID_PRESSURE.get());
+        if (comp != null) return Math.max(0, comp);
+        if (stack.getFluid().getFluidType() instanceof BaseFluidType base) return base.getPressure();
+        return 0;
+    }
+
+    /** Устанавливает давление жидкости (в барах) в DataComponent FLUID_PRESSURE. */
+    public static FluidStack setPressure(FluidStack stack, int pressureBar) {
+        if (stack == null || stack.isEmpty()) return stack;
+        int clamped = Math.max(0, pressureBar);
+        int base = (stack.getFluid().getFluidType() instanceof BaseFluidType b) ? b.getPressure() : 0;
+        if (clamped == base && !stack.has(ModDataComponents.FLUID_PRESSURE.get())) {
+            return stack;
+        }
+        stack.set(ModDataComponents.FLUID_PRESSURE.get(), clamped);
+        return stack;
+    }
+
+    /** Увеличивает давление жидкости на deltaBar (в барах) через DataComponent FLUID_PRESSURE. */
+    public static FluidStack addPressure(FluidStack stack, int deltaBar) {
+        if (stack == null || stack.isEmpty() || deltaBar == 0) return stack;
+        return setPressure(stack, getPressure(stack) + deltaBar);
+    }
+
+    /** Добавляет строку давления жидкости в тултип. */
+    public static void appendPressureTooltip(FluidStack stack, List<Component> tooltip, boolean showZero) {
+        if (stack == null || stack.isEmpty()) return;
+        int pressure = getPressure(stack);
+        if (pressure <= 0 && !showZero) return;
+        ChatFormatting color = pressure >= 200 ? ChatFormatting.RED
+                : (pressure >= 100 ? ChatFormatting.GOLD
+                : (pressure > 0 ? ChatFormatting.AQUA : ChatFormatting.GRAY));
+        tooltip.add(Component.translatable("tooltip.trd.fluid.pressure")
+                .withStyle(ChatFormatting.GRAY)
+                .append(Component.literal(pressure + " bar").withStyle(color)));
+    }
+
     /** ARGB-цвет жидкости в стейке. */
     public static int getColor(FluidStack stack) {
         if (stack == null || stack.isEmpty()) return 0xFFFFFFFF;
@@ -98,9 +138,10 @@ public class FluidInfoHelper {
         return comp.copy().withStyle(style -> style.withColor(color));
     }
 
-    /** Добавляет строки параметров скважинной жидкости / сырой нефти из DataComponentType в тултип. */
+    /** Добавляет строки параметров скважинной жидкости / сырой нефти и давления из DataComponentType в тултип. */
     public static void appendWellheadFluidTooltip(FluidStack stack, List<Component> tooltip) {
         if (stack == null || stack.isEmpty()) return;
+        appendPressureTooltip(stack, tooltip, false);
         ModDataComponents.WellheadFluidData data = stack.get(ModDataComponents.WELLHEAD_FLUID_DATA.get());
         if (data != null) {
             if (stack.getFluid() == ModFluids.CRUDE_OIL_SOURCE.get()) {
@@ -172,6 +213,12 @@ public class FluidInfoHelper {
             }
             int temp = getTemperature(existing);
             FluidPropertyHelper.setProperties(updated, corr, temp);
+        }
+        int p1 = getPressure(existing);
+        int p2 = getPressure(incoming);
+        if (p1 > 0 || p2 > 0) {
+            int blendedPressure = (int) Math.round(((double) p1 * existingAmount + (double) p2 * addAmount) / (existingAmount + addAmount));
+            setPressure(updated, blendedPressure);
         }
         return updated;
     }
@@ -269,5 +316,15 @@ public class FluidInfoHelper {
                 .parse(NbtOps.INSTANCE, comps.get("trd:wellhead_fluid_data"))
                 .result()
                 .orElse(null);
+    }
+
+    /** Извлекает давление жидкости (bar) из сериализованного NBT-тега FluidTank (поле "Fluid"). */
+    @Nullable
+    public static Integer parsePressureFromFluidTag(@Nullable CompoundTag fluidTag) {
+        if (fluidTag == null || fluidTag.isEmpty()) return null;
+        if (!fluidTag.contains("components", CompoundTag.TAG_COMPOUND)) return null;
+        CompoundTag comps = fluidTag.getCompound("components");
+        if (!comps.contains("trd:fluid_pressure")) return null;
+        return comps.getInt("trd:fluid_pressure");
     }
 }

@@ -39,7 +39,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/hydrogen_peroxide.png"),
-                    0xc2b590, 20, 20));
+                    0xc2b590, 20, 20, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> HYDROGEN_PEROXIDE_SOURCE = FLUIDS.register("hydrogen_peroxide",
             () -> new BaseFlowingFluid.Source(ModFluids.HYDROGEN_PEROXIDE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> HYDROGEN_PEROXIDE_FLOWING = FLUIDS.register("flowing_hydrogen_peroxide",
@@ -53,7 +53,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1830).viscosity(2000).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/sulfuric_acid.png"),
-                    0xbcc13f, 20, 65));
+                    0xbcc13f, 20, 65, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SULFURIC_ACID_SOURCE = FLUIDS.register("sulfuric_acid",
             () -> new BaseFlowingFluid.Source(ModFluids.SULFURIC_ACID_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SULFURIC_ACID_FLOWING = FLUIDS.register("flowing_sulfuric_acid",
@@ -67,7 +67,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-800).viscosity(500).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/natural_gas.png"),
-                    0xa3b8c4, 20, 0));
+                    0xa3b8c4, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> NATURAL_GAS_SOURCE = FLUIDS.register("natural_gas",
             () -> new BaseFlowingFluid.Source(ModFluids.NATURAL_GAS_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> NATURAL_GAS_FLOWING = FLUIDS.register("flowing_natural_gas",
@@ -79,7 +79,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-1000).viscosity(200).temperature(373),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/steam.png"),
-                    0x88FFFFFF, 100, 0));
+                    0x88FFFFFF, 100, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> STEAM_SOURCE = FLUIDS.register("steam",
             () -> new BaseFlowingFluid.Source(ModFluids.STEAM_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> STEAM_FLOWING = FLUIDS.register("flowing_steam",
@@ -92,7 +92,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-1000).viscosity(200).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/low_pressure_steam.png"),
-                    0x636a7c, 20, 0));
+                    0x636a7c, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> LOW_PRESSURE_STEAM_SOURCE = FLUIDS.register("low_pressure_steam",
             () -> new BaseFlowingFluid.Source(ModFluids.LOW_PRESSURE_STEAM_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> LOW_PRESSURE_STEAM_FLOWING = FLUIDS.register("flowing_low_pressure_steam",
@@ -105,7 +105,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-1000).viscosity(200).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/mercury.png"),
-                    0xaeaeae, 20, 20));
+                    0xaeaeae, 20, 20, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> MERCURY_SOURCE = FLUIDS.register("mercury",
             () -> new BaseFlowingFluid.Source(ModFluids.MERCURY_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> MERCURY_FLOWING = FLUIDS.register("flowing_mercury",
@@ -117,7 +117,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-1000).viscosity(200).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/sodium_sulfate.png"),
-                    0xdadd8f, 20, 55));
+                    0xdadd8f, 20, 55, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODIUM_SULFATE_SOURCE = FLUIDS.register("sodium_sulfate",
             () -> new BaseFlowingFluid.Source(ModFluids.SODIUM_SULFATE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODIUM_SULFATE_FLOWING = FLUIDS.register("flowing_sodium_sulfate",
@@ -129,7 +129,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/hydrogen_chloride.png"),
-                    0xb3b38c, 20, 0));
+                    0xb3b38c, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> HYDROGEN_CHLORINE_SOURCE = FLUIDS.register("hydrogen_chlorine",
             () -> new BaseFlowingFluid.Source(ModFluids.HYDROGEN_CHLORINE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> HYDROGEN_CHLORINE_FLOWING = FLUIDS.register("flowing_hydrogen_chlorine",
@@ -141,7 +141,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/carbon_dioxide.png"),
-                    0x595959, 20, 0));
+                    0x595959, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> CARBON_DIOXIDE_SOURCE = FLUIDS.register("carbon_dioxide",
             () -> new BaseFlowingFluid.Source(ModFluids.CARBON_DIOXIDE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> CARBON_DIOXIDE_FLOWING = FLUIDS.register("flowing_carbon_dioxide",
@@ -153,7 +153,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/soda.png"),
-                    0xe0f6ef, 20, 5));
+                    0xe0f6ef, 20, 5, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODA_SOURCE = FLUIDS.register("soda",
             () -> new BaseFlowingFluid.Source(ModFluids.SODA_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODA_FLOWING = FLUIDS.register("flowing_soda",
@@ -165,7 +165,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/sodium_hydroxide.png"),
-                    0xc5a56e, 20, 73));
+                    0xc5a56e, 20, 73, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODIUM_HYDROXIDE_SOURCE = FLUIDS.register("sodium_hydroxide",
             () -> new BaseFlowingFluid.Source(ModFluids.SODIUM_HYDROXIDE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> SODIUM_HYDROXIDE_FLOWING = FLUIDS.register("flowing_sodium_hydroxide",
@@ -177,7 +177,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/red_sludge.png"),
-                    0xb14949, 20, 10));
+                    0xb14949, 20, 10, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> RED_SLUDGE_SOURCE = FLUIDS.register("red_sludge",
             () -> new BaseFlowingFluid.Source(ModFluids.RED_SLUDGE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> RED_SLUDGE_FLOWING = FLUIDS.register("flowing_red_sludge",
@@ -189,7 +189,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(1450).viscosity(1100).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/aluminate_solution.png"),
-                    0x92b1a1, 20, 0));
+                    0x92b1a1, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> ALUMINATE_SOLUTION_SOURCE = FLUIDS.register("aluminate_solution",
             () -> new BaseFlowingFluid.Source(ModFluids.ALUMINATE_SOLUTION_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> ALUMINATE_SOLUTION_FLOWING = FLUIDS.register("flowing_aluminate_solution",
@@ -201,7 +201,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(920).viscosity(2800).temperature(315),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/wellhead_fluid.png"),
-                    0x6e5138, 42, 15));
+                    0x6e5138, 42, 15, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> WELLHEAD_FLUID_SOURCE = FLUIDS.register("wellhead_fluid",
             () -> new BaseFlowingFluid.Source(ModFluids.WELLHEAD_FLUID_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> WELLHEAD_FLUID_FLOWING = FLUIDS.register("flowing_wellhead_fluid",
@@ -213,7 +213,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(870).viscosity(2400).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/crude_oil.png"),
-                    0x1f0e07, 20, 0));
+                    0x1f0e07, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> CRUDE_OIL_SOURCE = FLUIDS.register("crude_oil",
             () -> new BaseFlowingFluid.Source(ModFluids.CRUDE_OIL_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> CRUDE_OIL_FLOWING = FLUIDS.register("flowing_crude_oil",
@@ -225,7 +225,7 @@ public class ModFluids {
             () -> new BaseFluidType(FluidType.Properties.create().density(-700).viscosity(400).temperature(300),
                     WATER_STILL, WATER_FLOW,
                     net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("trd", "textures/gui/fluid/methane.png"),
-                    0xcdd1aa, 20, 0));
+                    0xcdd1aa, 20, 0, 0));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> METHANE_SOURCE = FLUIDS.register("methane",
             () -> new BaseFlowingFluid.Source(ModFluids.METHANE_PROPS));
     public static final DeferredHolder<Fluid, ? extends FlowingFluid> METHANE_FLOWING = FLUIDS.register("flowing_methane",

@@ -266,7 +266,8 @@ public class FluidNetwork {
             }
             return Objects.hash(
                     proto.getFluid(),
-                    proto.get(com.trd.api.capabilities.ModDataComponents.WELLHEAD_FLUID_DATA.get())
+                    proto.get(com.trd.api.capabilities.ModDataComponents.WELLHEAD_FLUID_DATA.get()),
+                    proto.get(com.trd.api.capabilities.ModDataComponents.FLUID_PRESSURE.get())
             );
         }
     }

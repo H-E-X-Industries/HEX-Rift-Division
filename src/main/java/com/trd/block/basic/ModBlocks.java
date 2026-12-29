@@ -175,6 +175,7 @@ public class ModBlocks {
     public static final DeferredBlock<com.trd.multiblock.industrial.drilling.PipeDrumBlock> PIPE_DRUM = registerMultiblock("pipe_drum", () -> new com.trd.multiblock.industrial.drilling.PipeDrumBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.drilling.DrillPipeBlock> DRILL_PIPE = registerMultiblock("drill_pipe", () -> new com.trd.multiblock.industrial.drilling.DrillPipeBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlock> THREE_PHASE_SEPARATOR = registerMultiblock("3separator", () -> new com.trd.multiblock.industrial.separator.ThreePhaseSeparatorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
+    public static final DeferredBlock<com.trd.multiblock.industrial.compressor.CompressorBlock> COMPRESSOR = registerMultiblock("compressor", () -> new com.trd.multiblock.industrial.compressor.CompressorBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.drilling.DerrickCollisionBlock> DERRICK_COLLISION = BLOCKS.register("derrick_collision", () -> new com.trd.multiblock.industrial.drilling.DerrickCollisionBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().strength(-1.0F, 3600000.0F).noOcclusion().dynamicShape().noLootTable()));
     public static final DeferredBlock<com.trd.multiblock.industrial.heaters.HeaterBlock> HEATER = registerMultiblock("heater", () -> new com.trd.multiblock.industrial.heaters.HeaterBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
     public static final DeferredBlock<com.trd.multiblock.industrial.boiler.BoilerBlock> BOILER = registerMultiblock("boiler", () -> new com.trd.multiblock.industrial.boiler.BoilerBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties.ofFullCopy(net.minecraft.world.level.block.Blocks.IRON_BLOCK).noOcclusion()));
@@ -1037,6 +1038,7 @@ public class ModBlocks {
         com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(PIPE_DRUM, "tooltip.trd.machine.pipe_drum.desc");
         com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(DRILL_PIPE, "tooltip.trd.machine.drill_pipe.desc");
         com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(THREE_PHASE_SEPARATOR, "tooltip.trd.machine.3separator.desc");
+        com.trd.api.tooltip.MachineTooltipRegistry.registerBlock(COMPRESSOR, "tooltip.trd.machine.compressor.desc");
     }
     // Климатическая система: контроллер термоизоляции помещений (Tier 1)
     public static final DeferredBlock<InsulationControllerBlock> INSULATION_CONTROLLER =

@@ -42,10 +42,12 @@ public class FluidDropItem extends Item {
 
         int tempC = 20;
         int corrosivity = 0;
+        int pressure = 0;
 
         if (fluidType instanceof BaseFluidType base) {
             tempC = base.getDisplayTemperature();
             corrosivity = base.getCorrosivity();
+            pressure = base.getPressure();
         } else {
             if (fluidType == net.neoforged.neoforge.common.NeoForgeMod.WATER_TYPE.value()) tempC = 20;
             else if (fluidType == net.neoforged.neoforge.common.NeoForgeMod.LAVA_TYPE.value()) tempC = 1000;
@@ -62,6 +64,12 @@ public class FluidDropItem extends Item {
 
         tooltip.add(Component.literal("  Температура: ").withStyle(ChatFormatting.GRAY)
                 .append(Component.literal(tempC + "°C (" + tempDesc + ")").withStyle(tempColor)));
+
+        ChatFormatting pressColor = pressure >= 200 ? ChatFormatting.RED
+                : (pressure >= 100 ? ChatFormatting.GOLD
+                : (pressure > 0 ? ChatFormatting.AQUA : ChatFormatting.WHITE));
+        tooltip.add(Component.literal("  Давление: ").withStyle(ChatFormatting.GRAY)
+                .append(Component.literal(pressure + " bar").withStyle(pressColor)));
 
         if (corrosivity > 0) {
             ChatFormatting acidColor = ChatFormatting.YELLOW;

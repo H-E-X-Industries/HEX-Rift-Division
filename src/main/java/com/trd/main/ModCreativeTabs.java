@@ -299,6 +299,7 @@ public class ModCreativeTabs {
 
                         output.accept(ModBlocks.LOW_PRESSURE_STEAM_CONDENSER.get());
                         output.accept(ModBlocks.WATER_PUMP.get());
+                        output.accept(ModBlocks.COMPRESSOR.get());
 
                         output.accept(ModItems.VISHELASHIVATEL_ITEM.get());
 

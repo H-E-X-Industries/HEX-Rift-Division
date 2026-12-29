@@ -47,6 +47,10 @@ public class FuelTankBlockItem extends MultiblockBlockItem {
                         if (data != null) {
                             res.set(ModDataComponents.WELLHEAD_FLUID_DATA.get(), data);
                         }
+                        Integer pressure = FluidInfoHelper.parsePressureFromFluidTag(fluid);
+                        if (pressure != null) {
+                            res.set(ModDataComponents.FLUID_PRESSURE.get(), pressure);
+                        }
                         if (fluid.contains("components", CompoundTag.TAG_COMPOUND)) {
                             CompoundTag comps = fluid.getCompound("components");
                             if (comps.contains("minecraft:custom_data", CompoundTag.TAG_COMPOUND)) {

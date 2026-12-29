@@ -124,8 +124,12 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.MULTIBLOCK_PART.get(),
                 (be, side) -> {
                     if (be.getControllerPos() != null && be.getLevel() != null) {
-                        if (be.getLevel().getBlockEntity(be.getControllerPos()) instanceof com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity) {
+                        net.minecraft.world.level.block.entity.BlockEntity ctrlBe = be.getLevel().getBlockEntity(be.getControllerPos());
+                        if (ctrlBe instanceof com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity) {
                             return null;
+                        }
+                        if (ctrlBe instanceof com.trd.multiblock.industrial.compressor.CompressorBlockEntity compressor) {
+                            return compressor.getEnergyReceiverForPart(side, be.getPartRole(), be.getBlockPos());
                         }
                         com.trd.multiblock.system.PartRole role = be.getPartRole();
                         if (role == com.trd.multiblock.system.PartRole.ENERGY_CONNECTOR || role == com.trd.multiblock.system.PartRole.UNIVERSAL_CONNECTOR || role == com.trd.multiblock.system.PartRole.DEFAULT) {
@@ -248,8 +252,12 @@ public class ModCapabilities {
                 com.trd.block.entity.ModBlockEntities.MULTIBLOCK_PART.get(),
                 (be, side) -> {
                     if (be.getControllerPos() != null && be.getLevel() != null) {
-                        if (be.getLevel().getBlockEntity(be.getControllerPos()) instanceof com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity) {
+                        net.minecraft.world.level.block.entity.BlockEntity ctrlBe = be.getLevel().getBlockEntity(be.getControllerPos());
+                        if (ctrlBe instanceof com.trd.multiblock.industrial.drilling.PipeDrumBlockEntity) {
                             return null;
+                        }
+                        if (ctrlBe instanceof com.trd.multiblock.industrial.compressor.CompressorBlockEntity compressor) {
+                            return compressor.getEnergyConnectorForPart(side, be.getPartRole(), be.getBlockPos());
                         }
                         com.trd.multiblock.system.PartRole role = be.getPartRole();
                         if (role == com.trd.multiblock.system.PartRole.ENERGY_CONNECTOR || role == com.trd.multiblock.system.PartRole.UNIVERSAL_CONNECTOR || role == com.trd.multiblock.system.PartRole.DEFAULT) {

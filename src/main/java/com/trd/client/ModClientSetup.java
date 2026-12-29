@@ -49,6 +49,7 @@ public class ModClientSetup {
         event.register(com.trd.menu.ModMenuTypes.TROMBONE_MENU.get(), com.trd.client.overlay.gui.GUITrombone::new);
         event.register(com.trd.menu.ModMenuTypes.REDSTONE_RADIO_MENU.get(), com.trd.client.overlay.gui.GUIRedstoneRadio::new);
         event.register(com.trd.menu.ModMenuTypes.PORTABLE_RADIO_MENU.get(), com.trd.client.overlay.gui.PortableRadioScreen::new);
+        event.register(com.trd.menu.ModMenuTypes.COMPRESSOR_MENU.get(), com.trd.client.overlay.gui.GUICompressor::new);
     }
 
     @SubscribeEvent
@@ -118,6 +119,8 @@ public class ModClientSetup {
                 com.trd.client.gltf.blockentity.drilling.RotaryTableRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.PIPE_DRUM_BE.get(),
                 com.trd.client.gltf.blockentity.drilling.PipeDrumRenderer::new);
+        event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.COMPRESSOR_BE.get(),
+                com.trd.client.gltf.blockentity.compressor.CompressorRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.DRILL_PIPE_BE.get(),
                 com.trd.client.render.ber.DrillPipeRenderer::new);
         event.registerBlockEntityRenderer(com.trd.block.entity.ModBlockEntities.PORTABLE_RADIO_BE.get(),

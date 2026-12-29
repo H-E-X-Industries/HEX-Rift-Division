@@ -13,9 +13,15 @@ public class BaseFluidType extends FluidType {
     private final int tintColor;
     private final int displayTemperature; // °C
     private final int corrosivity;
+    private final int pressure; // bar
 
     public BaseFluidType(Properties properties, ResourceLocation stillTexture, ResourceLocation flowingTexture,
                          ResourceLocation guiTexture, int tintColor, int displayTemperature, int corrosivity) {
+        this(properties, stillTexture, flowingTexture, guiTexture, tintColor, displayTemperature, corrosivity, 0);
+    }
+
+    public BaseFluidType(Properties properties, ResourceLocation stillTexture, ResourceLocation flowingTexture,
+                         ResourceLocation guiTexture, int tintColor, int displayTemperature, int corrosivity, int pressure) {
         super(properties);
         this.stillTexture = stillTexture;
         this.flowingTexture = flowingTexture;
@@ -23,6 +29,7 @@ public class BaseFluidType extends FluidType {
         this.tintColor = tintColor;
         this.displayTemperature = displayTemperature;
         this.corrosivity = corrosivity;
+        this.pressure = Math.max(0, pressure);
     }
 
     @Override
@@ -37,6 +44,7 @@ public class BaseFluidType extends FluidType {
 
     public int getDisplayTemperature() { return displayTemperature; }
     public int getCorrosivity() { return corrosivity; }
+    public int getPressure() { return pressure; }
     public ResourceLocation getGuiTexture() { return guiTexture; }
     public int getTintColor() { return tintColor; }
     public ResourceLocation getStillTexture() { return stillTexture; }

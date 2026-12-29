@@ -90,6 +90,9 @@ public class ModMenuTypes {
     public static final java.util.function.Supplier<MenuType<com.trd.menu.industrial.PortableRadioMenu>> PORTABLE_RADIO_MENU =
             MENUS.register("portable_radio_menu", () -> IMenuTypeExtension.create(com.trd.menu.industrial.PortableRadioMenu::new));
 
+    public static final java.util.function.Supplier<MenuType<com.trd.menu.industrial.CompressorMenu>> COMPRESSOR_MENU =
+            MENUS.register("compressor_menu", () -> IMenuTypeExtension.create(com.trd.menu.industrial.CompressorMenu::new));
+
     public static void register(IEventBus eventBus) {
         MENUS.register(eventBus);
     }
