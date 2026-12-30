@@ -21,6 +21,7 @@ import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -31,6 +32,12 @@ public class ScrewdriverItem extends Item {
 
     public ScrewdriverItem(Properties properties) {
         super(properties);
+    }
+
+    @Override
+    public boolean doesSneakBypassUse(ItemStack stack, LevelReader level, BlockPos pos, Player player) {
+        return getLinkedPos(stack) == null
+                && level.getBlockState(pos).getBlock() instanceof com.trd.block.basic.industrial.fluids.FluidPipeBlock;
     }
 
     @Nullable

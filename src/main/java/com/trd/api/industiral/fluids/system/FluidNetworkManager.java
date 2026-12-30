@@ -199,7 +199,7 @@ public class FluidNetworkManager extends SavedData {
     }
 
     // ==================== ПРОВЕРКА ФИЛЬТРОВ И МАШИН ====================
-    private boolean canConnectLogically(BlockPos pos1, BlockPos pos2) {
+    boolean canConnectLogically(BlockPos pos1, BlockPos pos2) {
         if (!level.isLoaded(pos1) || !level.isLoaded(pos2)) {
             // СТРОГО: соединение через выгруженный чанк запрещено.
             // Раньше здесь было true, из-за чего rebuildAllNetworks при старте сервера
@@ -215,6 +215,14 @@ public class FluidNetworkManager extends SavedData {
 
         // 1. Узлами сети могут быть ТОЛЬКО трубы. Если хотя бы один из блоков не труба - логически они не соединяются в одну сеть.
         if (be1 instanceof FluidPipeBlockEntity pipe1 && be2 instanceof FluidPipeBlockEntity pipe2) {
+            Direction dir = Direction.fromDelta(
+                    pos2.getX() - pos1.getX(),
+                    pos2.getY() - pos1.getY(),
+                    pos2.getZ() - pos1.getZ()
+            );
+            if (dir != null && (pipe1.isSideBlocked(dir) || pipe2.isSideBlocked(dir.getOpposite()))) {
+                return false;
+            }
             net.minecraft.world.level.material.Fluid f1 = pipe1.getFilterFluid();
             net.minecraft.world.level.material.Fluid f2 = pipe2.getFilterFluid();
             return f1 == f2;

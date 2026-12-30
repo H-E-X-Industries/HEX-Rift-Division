@@ -453,7 +453,8 @@ public class FluidNetwork {
             for (Direction dir : Direction.values()) {
                 BlockPos neighborPos = pos.relative(dir);
                 FluidNode potentialNeighbor = posMap.get(neighborPos); // O(1) вместо O(N) цикла
-                if (potentialNeighbor != null && !allReachableNodes.contains(potentialNeighbor)) {
+                if (potentialNeighbor != null && !allReachableNodes.contains(potentialNeighbor)
+                        && manager.canConnectLogically(pos, neighborPos)) {
                     allReachableNodes.add(potentialNeighbor);
                     queue.add(potentialNeighbor);
                 }

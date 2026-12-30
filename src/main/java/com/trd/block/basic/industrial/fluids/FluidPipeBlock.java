@@ -3,6 +3,7 @@ package com.trd.block.basic.industrial.fluids;
 import com.trd.api.industiral.fluids.system.*;
 import com.trd.block.entity.industrial.fluids.FluidPipeBlockEntity;
 import com.trd.item.industrial.fluids.FluidIdentifierItem;
+import com.trd.item.industrial.tools.ScrewdriverItem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -144,6 +145,13 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
 
     @Override
     protected net.minecraft.world.ItemInteractionResult useItemOn(net.minecraft.world.item.ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hit) {
+        if (stack.getItem() instanceof ScrewdriverItem && ScrewdriverItem.getLinkedPos(stack) == null) {
+            if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
+                handleScrewdriverUse(serverLevel, pos, state, player, hit);
+            }
+            return net.minecraft.world.ItemInteractionResult.sidedSuccess(level.isClientSide);
+        }
+
         if (stack.getItem() instanceof FluidIdentifierItem) {
             if (!level.isClientSide) {
                 ServerLevel serverLevel = (ServerLevel) level;
@@ -167,12 +175,16 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
                 
                 while (!queue.isEmpty()) {
                     BlockPos currentPos = queue.poll();
+                    BlockEntity currentBe = serverLevel.getBlockEntity(currentPos);
+                    if (!(currentBe instanceof FluidPipeBlockEntity currentPipe)) continue;
                     for (Direction dir : Direction.values()) {
+                        if (currentPipe.isSideBlocked(dir)) continue;
                         BlockPos neighborPos = currentPos.relative(dir);
                         if (!positionsToUpdate.contains(neighborPos) && serverLevel.isLoaded(neighborPos)) {
                             BlockEntity neighborBE = serverLevel.getBlockEntity(neighborPos);
                             if (neighborBE instanceof FluidPipeBlockEntity neighborPipe) {
-                                if (neighborPipe.getFilterFluid() == originalFilter) {
+                                if (!neighborPipe.isSideBlocked(dir.getOpposite())
+                                        && neighborPipe.getFilterFluid() == originalFilter) {
                                     queue.add(neighborPos);
                                     positionsToUpdate.add(neighborPos);
                                 }
@@ -299,10 +311,149 @@ public class FluidPipeBlock extends Block implements EntityBlock, SimpleWaterlog
         return updateConnections(level, currentPos, state);
     }
 
+    private void handleScrewdriverUse(ServerLevel level, BlockPos pos, BlockState state, Player player, BlockHitResult hit) {
+        if (!(level.getBlockEntity(pos) instanceof FluidPipeBlockEntity myBE)) return;
+
+        FluidNetworkManager manager = FluidNetworkManager.get(level);
+
+        // Shift+ПКМ отвёрткой: сброс всех заблокированных сторон на этой трубе (и ответных у соседних труб)
+        if (player.isCrouching()) {
+            if (!myBE.hasBlockedSides()) {
+                player.displayClientMessage(Component.translatable("message.trd.fluid_pipe.no_blocked_sides"), true);
+                return;
+            }
+            java.util.List<BlockPos> affectedPipes = new java.util.ArrayList<>();
+            affectedPipes.add(pos);
+            for (Direction dir : Direction.values()) {
+                if (myBE.isSideBlocked(dir)) {
+                    BlockPos neighborPos = pos.relative(dir);
+                    if (level.getBlockState(neighborPos).getBlock() instanceof FluidPipeBlock
+                            && level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity neighborBE
+                            && neighborBE.isSideBlocked(dir.getOpposite())) {
+                        affectedPipes.add(neighborPos);
+                    }
+                }
+            }
+
+            for (BlockPos p : affectedPipes) {
+                FluidNetwork net = manager.getNetwork(p);
+                if (net != null) net.invalidateFluidCache();
+                manager.removeNode(p);
+            }
+
+            for (Direction dir : Direction.values()) {
+                if (myBE.isSideBlocked(dir)) {
+                    BlockPos neighborPos = pos.relative(dir);
+                    if (level.getBlockState(neighborPos).getBlock() instanceof FluidPipeBlock
+                            && level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity neighborBE) {
+                        neighborBE.setSideBlocked(dir.getOpposite(), false);
+                    }
+                }
+            }
+            myBE.clearBlockedSides();
+
+            for (BlockPos p : affectedPipes) {
+                manager.addNode(p);
+                refreshPipeBlockState(level, p);
+            }
+            level.updateNeighborsAt(pos, this);
+            level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.9F, 1.3F);
+            player.displayClientMessage(Component.translatable("message.trd.fluid_pipe.sides_reset"), true);
+            return;
+        }
+
+        // Обычный ПКМ отвёрткой: размыкание / замыкание выбранной стороны
+        Direction targetSide = resolveClickedSide(pos, hit);
+        BlockPos neighborPos = pos.relative(targetSide);
+        BlockState neighborState = level.getBlockState(neighborPos);
+        boolean neighborIsPipe = neighborState.getBlock() instanceof FluidPipeBlock;
+        FluidPipeBlockEntity neighborBE = (neighborIsPipe && level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity nbe)
+                ? nbe : null;
+
+        boolean currentlyBlocked = myBE.isSideBlocked(targetSide)
+                || (neighborBE != null && neighborBE.isSideBlocked(targetSide.getOpposite()));
+        boolean nextBlocked = !currentlyBlocked;
+
+        FluidNetwork net1 = manager.getNetwork(pos);
+        if (net1 != null) net1.invalidateFluidCache();
+        manager.removeNode(pos);
+
+        if (neighborBE != null) {
+            FluidNetwork net2 = manager.getNetwork(neighborPos);
+            if (net2 != null) net2.invalidateFluidCache();
+            manager.removeNode(neighborPos);
+        }
+
+        myBE.setSideBlocked(targetSide, nextBlocked);
+        if (neighborBE != null) {
+            neighborBE.setSideBlocked(targetSide.getOpposite(), nextBlocked);
+        }
+
+        manager.addNode(pos);
+        if (neighborBE != null) {
+            manager.addNode(neighborPos);
+        }
+
+        refreshPipeBlockState(level, pos);
+        if (neighborBE != null) {
+            refreshPipeBlockState(level, neighborPos);
+        }
+        level.updateNeighborsAt(pos, this);
+
+        level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.9F, nextBlocked ? 0.85F : 1.25F);
+        Component sideName = Component.translatable("direction.trd." + targetSide.getName());
+        player.displayClientMessage(Component.translatable(
+                nextBlocked ? "message.trd.fluid_pipe.side_disconnected" : "message.trd.fluid_pipe.side_connected",
+                sideName
+        ), true);
+    }
+
+    private static void refreshPipeBlockState(ServerLevel level, BlockPos pos) {
+        BlockState cur = level.getBlockState(pos);
+        if (cur.getBlock() instanceof FluidPipeBlock pipeBlock) {
+            BlockState updated = pipeBlock.updateConnections(level, pos, cur);
+            if (!updated.equals(cur)) {
+                level.setBlock(pos, updated, 3);
+            }
+            updated.updateNeighbourShapes(level, pos, 3);
+        }
+    }
+
+    /**
+     * Определяет, какую сторону трубы имел в виду игрок:
+     * - если клик пришёлся на конкретный рукав трубы -> направление этого рукава;
+     * - если клик по центральному ядру или камуфляжной трубе (полный куб) -> грань клика.
+     */
+    private Direction resolveClickedSide(BlockPos pos, BlockHitResult hit) {
+        if (this instanceof PaintablePipeBlock) {
+            return hit.getDirection();
+        }
+        double lx = hit.getLocation().x - pos.getX();
+        double ly = hit.getLocation().y - pos.getY();
+        double lz = hit.getLocation().z - pos.getZ();
+        final double min = 5.0 / 16.0;
+        final double max = 11.0 / 16.0;
+        final double eps = 1e-4;
+
+        if (lx < min - eps) return Direction.WEST;
+        if (lx > max + eps) return Direction.EAST;
+        if (ly < min - eps) return Direction.DOWN;
+        if (ly > max + eps) return Direction.UP;
+        if (lz < min - eps) return Direction.NORTH;
+        if (lz > max + eps) return Direction.SOUTH;
+        return hit.getDirection();
+    }
+
     private boolean canConnectTo(LevelAccessor level, BlockPos myPos, BlockPos neighborPos, Direction dir) {
+        if (level.getBlockEntity(myPos) instanceof FluidPipeBlockEntity myBE && myBE.isSideBlocked(dir)) {
+            return false;
+        }
         BlockState neighborState = level.getBlockState(neighborPos);
         if (neighborState.getBlock() instanceof FluidPipeBlock) {
             if (level.getBlockEntity(neighborPos) instanceof FluidPipeBlockEntity neighborBE) {
+                if (neighborBE.isSideBlocked(dir.getOpposite())) {
+                    return false;
+                }
                 Fluid myFilter = (level.getBlockEntity(myPos) instanceof FluidPipeBlockEntity myBE)
                         ? myBE.getFilterFluid()
                         : Fluids.EMPTY;

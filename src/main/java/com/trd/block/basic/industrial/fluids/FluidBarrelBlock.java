@@ -121,6 +121,10 @@ public class FluidBarrelBlock extends BaseEntityBlock {
     public static boolean canConnect(LevelAccessor level, BlockPos myPos, BlockPos neighborPos, Direction dir) {
         BlockState neighborState = level.getBlockState(neighborPos);
         if (neighborState.getBlock() instanceof FluidPipeBlock) {
+            if (level.getBlockEntity(neighborPos) instanceof com.trd.block.entity.industrial.fluids.FluidPipeBlockEntity pipeBE
+                    && pipeBE.isSideBlocked(dir.getOpposite())) {
+                return false;
+            }
             return true;
         }
         if (neighborState.getBlock() instanceof FluidBarrelBlock) {

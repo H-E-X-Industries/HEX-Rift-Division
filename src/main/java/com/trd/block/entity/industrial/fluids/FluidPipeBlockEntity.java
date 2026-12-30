@@ -4,6 +4,7 @@ import com.trd.api.industiral.fluids.system.FluidNetworkManager;
 import com.trd.block.entity.ModBlockEntities;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
@@ -23,6 +24,8 @@ public class FluidPipeBlockEntity extends BlockEntity {
     public static final ModelProperty<Fluid> FLUID_PROP = new ModelProperty<>();
     private Fluid filterFluid = Fluids.EMPTY;
     private boolean hasFlowed = false;
+    /** 6-битная маска отключённых отвёрткой сторон трубы (бит 1 << Direction.ordinal()). */
+    private byte blockedSides = 0;
 
     public FluidPipeBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.FLUID_PIPE_BE.get(), pos, state);
@@ -90,6 +93,46 @@ public class FluidPipeBlockEntity extends BlockEntity {
     }
 
     // ==========================================
+    // БЛОКИРОВКА СТОРОН ОТВЁРТКОЙ
+    // ==========================================
+    public boolean isSideBlocked(Direction dir) {
+        if (dir == null) return false;
+        return (this.blockedSides & (1 << dir.ordinal())) != 0;
+    }
+
+    public void setSideBlocked(Direction dir, boolean blocked) {
+        if (dir == null) return;
+        byte next = blocked
+                ? (byte) (this.blockedSides | (1 << dir.ordinal()))
+                : (byte) (this.blockedSides & ~(1 << dir.ordinal()));
+        if (next != this.blockedSides) {
+            this.blockedSides = next;
+            this.setChanged();
+            if (this.level != null && !this.level.isClientSide) {
+                this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+            }
+        }
+    }
+
+    public boolean hasBlockedSides() {
+        return this.blockedSides != 0;
+    }
+
+    public void clearBlockedSides() {
+        if (this.blockedSides != 0) {
+            this.blockedSides = 0;
+            this.setChanged();
+            if (this.level != null && !this.level.isClientSide) {
+                this.level.sendBlockUpdated(this.getBlockPos(), this.getBlockState(), this.getBlockState(), 3);
+            }
+        }
+    }
+
+    public byte getBlockedSidesMask() {
+        return this.blockedSides;
+    }
+
+    // ==========================================
     // СОХРАНЕНИЕ И ПАКЕТЫ (NBT)
     // ==========================================
     @Override
@@ -98,6 +141,9 @@ public class FluidPipeBlockEntity extends BlockEntity {
         net.minecraft.resources.ResourceLocation fluidKey = net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(filterFluid);
         tag.putString("FilterFluid", fluidKey == null ? "minecraft:empty" : fluidKey.toString());
         tag.putBoolean("HasFlowed", this.hasFlowed);
+        if (this.blockedSides != 0) {
+            tag.putByte("BlockedSides", this.blockedSides);
+        }
     }
 
     @Override
@@ -111,6 +157,7 @@ public class FluidPipeBlockEntity extends BlockEntity {
             this.filterFluid = Fluids.EMPTY;
         }
         this.hasFlowed = tag.getBoolean("HasFlowed");
+        this.blockedSides = tag.contains("BlockedSides") ? tag.getByte("BlockedSides") : 0;
         this.requestModelDataUpdate();
     }
 

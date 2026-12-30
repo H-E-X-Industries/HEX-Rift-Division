@@ -1217,5 +1217,15 @@
     "gui.trd.compressor.slider.time": "Cycle Time: %s s",
     "gui.trd.compressor.slider.energy": "Energy Cost: %s JE (10k JE/s)",
     "gui.trd.compressor.slider.zero": "Select pressure > 0 bar to run",
-    "gui.trd.compressor.filter_hint": "Set fluid with a Fluid Identifier"
+    "gui.trd.compressor.filter_hint": "Set fluid with a Fluid Identifier",
+    "message.trd.fluid_pipe.side_disconnected": "§ePipe connection disabled: §f%s",
+    "message.trd.fluid_pipe.side_connected": "§aPipe connection enabled: §f%s",
+    "message.trd.fluid_pipe.sides_reset": "§aAll pipe side blocks cleared",
+    "message.trd.fluid_pipe.no_blocked_sides": "§7This pipe has no disabled sides",
+    "direction.trd.north": "North",
+    "direction.trd.south": "South",
+    "direction.trd.east": "East",
+    "direction.trd.west": "West",
+    "direction.trd.up": "Up",
+    "direction.trd.down": "Down"
 }

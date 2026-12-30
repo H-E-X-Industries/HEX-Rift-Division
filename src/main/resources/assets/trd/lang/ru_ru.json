@@ -1208,5 +1208,15 @@
     "gui.trd.compressor.slider.time": "Время цикла: %s сек",
     "gui.trd.compressor.slider.energy": "Расход энергии: %s JE (10k JE/с)",
     "gui.trd.compressor.slider.zero": "Выберите давление > 0 bar для запуска",
-    "gui.trd.compressor.filter_hint": "Укажите жидкость идентификатором"
+    "gui.trd.compressor.filter_hint": "Укажите жидкость идентификатором",
+    "message.trd.fluid_pipe.side_disconnected": "§eСоединение трубы отключено: §f%s",
+    "message.trd.fluid_pipe.side_connected": "§aСоединение трубы включено: §f%s",
+    "message.trd.fluid_pipe.sides_reset": "§aВсе блокировки сторон трубы сброшены",
+    "message.trd.fluid_pipe.no_blocked_sides": "§7У этой трубы нет отключённых сторон",
+    "direction.trd.north": "Север",
+    "direction.trd.south": "Юг",
+    "direction.trd.east": "Восток",
+    "direction.trd.west": "Запад",
+    "direction.trd.up": "Верх",
+    "direction.trd.down": "Низ"
 }
